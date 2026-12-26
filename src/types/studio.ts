@@ -11,16 +11,19 @@ export type DashboardSection =
 export type ToolId =
   | 'brush'
   | 'eraser'
+  | 'smudge'
   | 'eyedropper'
   | 'hand'
   | 'move'
+  | 'select-rect'
+  | 'select-lasso'
+  | 'transform'
   | 'line'
   | 'rect'
   | 'ellipse';
 
 export type BrushCategory =
   | 'graphite'
-  | 'eraser'
   | 'colored-pencil'
   | 'crayon'
   | 'pastel'
@@ -31,35 +34,42 @@ export type BrushCategory =
   | 'oil'
   | 'ink'
   | 'airbrush'
-  | 'dry-brush'
-  | 'texture'
+  | 'blending'
+  | 'eraser';
+
+export type BrushEngineType =
+  | 'graphite'
+  | 'eraser'
+  | 'colored-pencil'
+  | 'crayon'
+  | 'charcoal'
+  | 'pastel'
+  | 'ink'
+  | 'airbrush'
+  | 'watercolor'
+  | 'gouache'
+  | 'acrylic'
+  | 'oil'
   | 'blending';
 
-export type GraphiteSubtype =
-  | 'hb'
-  | '2b'
-  | '4b'
-  | '6b'
-  | 'mechanical'
-  | 'sketch'
-  | 'shading'
-  | 'crosshatch'
-  | 'eraser-soft'
-  | 'eraser-hard'
-  | 'eraser-kneaded';
+export type BrushSubtype = string;
 
 export interface BrushSettings {
-  size: number;              // 1 - 220 px
-  opacity: number;           // 0.05 - 1
-  flow: number;              // 0.05 - 1
+  size: number;                // 1 - 1000 px
+  opacity: number;             // 0.05 - 1
+  flow: number;                // 0.05 - 1
   pressureSensitivity: number; // 0 - 1
-  tiltSensitivity: number;   // 0 - 1
-  spacing: number;           // 0.03 - 0.8 (% of diameter)
-  stabilization: number;     // 0 - 0.9
-  grain: number;             // 0 - 1 (paper tooth bite)
-  hardness: number;          // 0 - 1
-  scatter: number;           // 0 - 1
-  jitter: number;            // 0 - 1 (angle/size variation)
+  tiltSensitivity: number;     // 0 - 1
+  spacing: number;             // 0.02 - 0.8 (% of diameter)
+  stabilization: number;       // 0 - 0.9
+  grain: number;               // 0 - 1 (paper tooth bite)
+  hardness: number;            // 0 - 1
+  scatter: number;             // 0 - 1
+  jitter: number;              // 0 - 1 (angle/size variation)
+  wetness: number;             // 0 - 1 (watercolor/oil flow & wet edge)
+  paintDensity: number;        // 0 - 1 (opacity/thickness of pigment)
+  colorMixing: number;         // 0 - 1 (pick up & blend underlying color)
+  rotation: number;            // -180 - 180 deg (nib / bristle angle)
 }
 
 export interface BrushDefinition {
@@ -67,20 +77,21 @@ export interface BrushDefinition {
   name: string;
   shortLabel: string;
   category: BrushCategory;
-  subtype: GraphiteSubtype;
-  engine: 'graphite' | 'eraser';
+  subtype: BrushSubtype;
+  engine: BrushEngineType;
   description: string;
   isCustom?: boolean;
   isFavourite?: boolean;
   defaultSettings: BrushSettings;
-  // Engine physical parameters distinguishing grades
+  // Physical engine parameters distinguishing brushes within each medium
   maxDarkness: number;       // 0..1 pigment ceiling
-  toothThreshold: number;    // higher = skips more paper valleys (harder lead)
-  widthScale: number;        // base physical core width multiplier
-  aspectRatio: number;       // elliptical stamp ratio (1 = round, >1 = flat shading lead)
-  tiltWidening: number;      // how much stylus tilt widens broad-side stroke
-  edgeRoughness: number;     // irregular graphite tip edge
-  crosshatchAngle?: number;  // degrees for crosshatch pencil
+  toothThreshold: number;    // higher = skips more paper valleys
+  widthScale: number;        // base core width multiplier
+  aspectRatio: number;       // elliptical stamp ratio (1 = round, >1 = flat/chisel)
+  tiltWidening: number;      // how much stylus tilt widens stroke
+  edgeRoughness: number;     // irregular tip edge
+  crosshatchAngle?: number;  // degrees for crosshatch/directional pencils
+  bristleCount?: number;     // bristle count for acrylic/oil/gouache
 }
 
 export type BlendMode =
@@ -138,15 +149,52 @@ export interface StrokeData {
 
 export type SymmetryMode = 'off' | 'vertical' | 'horizontal' | 'quad';
 
+export type PerspectiveMode = 'off' | '1-point' | '2-point';
+
+export interface PerspectiveGuideState {
+  mode: PerspectiveMode;
+  horizonY: number; // canvas coords
+  vp1X: number;     // canvas coords
+  vp2X: number;     // canvas coords
+}
+
+export interface SelectionRegion {
+  type: 'rect' | 'lasso';
+  points: Array<{ x: number; y: number }>; // rect uses 2 corners (min, max), lasso uses polygon
+}
+
+export interface TransformState {
+  active: boolean;
+  cx: number;
+  cy: number;
+  origW: number;
+  origH: number;
+  scaleX: number;
+  scaleY: number;
+  rotation: number; // radians
+  flipX: boolean;
+  flipY: boolean;
+  sourceCanvas: HTMLCanvasElement;
+  baseCanvas: HTMLCanvasElement; // layer canvas with selected region lifted out
+}
+
 export interface LayerData {
   id: string;
   name: string;
+  type?: 'raster' | 'group';
+  parentId?: string | null;
+  isExpanded?: boolean;
   visible: boolean;
   opacity: number; // 0 - 1
   blendMode: BlendMode;
   alphaLock: boolean;
+  clippingMask?: boolean;
+  hasMask?: boolean;
+  maskEnabled?: boolean;
+  editingMask?: boolean;
   locked: boolean;
-  dataUrl?: string; // persisted PNG dataURL for IndexedDB / .petals export
+  dataUrl?: string;
+  maskDataUrl?: string;
 }
 
 export interface ColorPalette {
@@ -218,8 +266,8 @@ export interface PetalsFileFormat {
 
 export interface RulerState {
   enabled: boolean;
-  x: number;     // center x in canvas coordinates
-  y: number;     // center y in canvas coordinates
-  angle: number; // radians
+  x: number;
+  y: number;
+  angle: number;
   length: number;
 }

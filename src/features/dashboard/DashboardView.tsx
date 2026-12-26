@@ -17,13 +17,14 @@ import {
   X,
 } from 'lucide-react';
 import {
+  BrushCategory,
   BrushDefinition,
   CanvasDocument,
   DashboardSection,
   ProjectMetadata,
   StudioAppSettings,
 } from '../../types/studio';
-import { BRUSH_CATEGORY_ROADMAP } from '../../engines/brushRegistry';
+import { BRUSH_CATEGORIES } from '../../engines/brushRegistry';
 import { PAPER_MAP } from '../../utils/paperTexture';
 import { BrandLogo } from '../../components/BrandLogo';
 import { PWAInstallButton } from '../../components/PWAInstallButton';
@@ -102,10 +103,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [renameDraft, setRenameDraft] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<ProjectMetadata | null>(null);
   const [previewBrushId, setPreviewBrushId] = useState<string>('hb-pencil');
+  const [brushFilter, setBrushFilter] = useState<BrushCategory | 'all'>('graphite');
   const [searchQuery, setSearchQuery] = useState('');
 
   const activePreviewBrush =
     allBrushes.find((b) => b.id === previewBrushId) ?? allBrushes[0];
+
+  const visibleBrushes = allBrushes.filter((b) =>
+    brushFilter === 'all' ? true : b.category === brushFilter
+  );
 
   const filteredProjects = projects.filter((p) =>
     p.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
@@ -195,7 +201,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <p className="text-sm text-[#5F5A52] mt-1">
               {section === 'recent' && 'Where traditional art meets digital freedom — stored locally on your device.'}
               {section === 'artwork' && 'Your finished drawings and works in progress.'}
-              {section === 'brushes' && 'Explore tactile graphite pencils, erasers, and upcoming traditional media engines.'}
+              {section === 'brushes' && 'Explore 13 dedicated traditional media engines — graphite, colored pencil, crayon, charcoal, ink, watercolor, gouache, acrylic, oil, pastel, airbrush, blending, and erasers.'}
               {section === 'custom-brushes' && 'Saved brush presets tuned to your hand pressure and paper preferences.'}
               {section === 'tutorials' && 'Tablet gestures, stylus pressure tips, and studio keyboard shortcuts.'}
               {section === 'settings' && 'Configure palm rejection, autosave, and default studio paper.'}
@@ -484,13 +490,49 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 />
               </section>
 
-              {/* Active Graphite & Eraser Brushes */}
-              <section className="space-y-4">
-                <h2 className="text-base font-semibold text-[#1B1917]">
-                  Phase 1 Active Engine — Graphite &amp; Erasers
-                </h2>
+              {/* Active Brushes by Traditional Medium */}
+              <section className="space-y-5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setBrushFilter('all')}
+                    className={`px-4 py-2 min-h-[42px] rounded-xl text-xs font-semibold border cursor-pointer transition-colors ${
+                      brushFilter === 'all'
+                        ? 'bg-[#2B2825] text-[#FAF8F4] border-[#2B2825]'
+                        : 'bg-[#FAF8F4] text-[#4F4A43] border-[#D6CFC3] hover:bg-[#EFECE5]'
+                    }`}
+                  >
+                    All ({allBrushes.length})
+                  </button>
+                  {BRUSH_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setBrushFilter(cat.id)}
+                      className={`px-4 py-2 min-h-[42px] rounded-xl text-xs font-semibold border cursor-pointer transition-colors ${
+                        brushFilter === cat.id
+                          ? 'bg-[#2B2825] text-[#FAF8F4] border-[#2B2825]'
+                          : 'bg-[#FAF8F4] text-[#4F4A43] border-[#D6CFC3] hover:bg-[#EFECE5]'
+                      }`}
+                    >
+                      {cat.shortName}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-base font-semibold text-[#1B1917]">
+                    {brushFilter === 'all'
+                      ? 'All Traditional Media Brushes'
+                      : BRUSH_CATEGORIES.find((c) => c.id === brushFilter)?.name ?? 'Brushes'}
+                  </h2>
+                  <span className="text-xs text-[#6B655C] font-mono-num">
+                    {visibleBrushes.length} {visibleBrushes.length === 1 ? 'brush' : 'brushes'}
+                  </span>
+                </div>
+
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-                  {allBrushes.map((brush) => {
+                  {visibleBrushes.map((brush) => {
                     const isFav = favouriteBrushIds.includes(brush.id);
                     const selected = brush.id === activePreviewBrush.id;
                     return (
@@ -508,8 +550,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                             <div className="text-base font-medium text-[#1B1917] truncate">
                               {brush.name}
                             </div>
-                            <div className="text-xs text-[#6B655C]">
-                              {brush.isCustom ? 'Custom preset' : brush.category === 'eraser' ? 'Eraser' : 'Graphite'}
+                            <div className="text-xs text-[#6B655C] capitalize">
+                              {brush.isCustom ? 'Custom preset' : brush.category.replace('-', ' ')}
                             </div>
                           </div>
                           <div className="flex items-center gap-1">
@@ -556,34 +598,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </div>
                     );
                   })}
-                </div>
-              </section>
-
-              {/* Roadmap of Upcoming Medium Engines */}
-              <section className="space-y-4 pt-5 border-t border-[#E0DAD0]">
-                <div>
-                  <h2 className="text-base font-semibold text-[#1B1917]">
-                    Traditional Medium Roadmap
-                  </h2>
-                  <p className="text-sm text-[#6B655C] mt-1">
-                    Each upcoming category receives its own dedicated physical rendering engine rather than reusing a generic round brush.
-                  </p>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {BRUSH_CATEGORY_ROADMAP.filter((c) => c.phase !== 'Phase 1 · Active').map((cat) => (
-                    <div
-                      key={cat.id}
-                      className="card-shine-sm rounded-xl border border-[#E2DDD2] bg-[#FAF8F4] p-4 space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-medium text-[#23211E]">{cat.name}</span>
-                        <span className="text-xs text-[#7B746A]">{cat.phase}</span>
-                      </div>
-                      <p className="text-xs text-[#6B655C] leading-relaxed">
-                        {cat.plannedBrushes.join(' · ')}
-                      </p>
-                    </div>
-                  ))}
                 </div>
               </section>
             </div>

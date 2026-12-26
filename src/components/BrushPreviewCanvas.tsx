@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { BrushDefinition, BrushSettings, PaperSurfaceId } from '../types/studio';
-import { renderBrushPreviewStroke } from '../engines/graphite/graphiteEngine';
+import { renderAnyBrushPreview } from '../engines/strokeDispatcher';
 
 interface BrushPreviewCanvasProps {
   brush: BrushDefinition;
@@ -28,7 +28,7 @@ export const BrushPreviewCanvas: React.FC<BrushPreviewCanvasProps> = ({
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
-    renderBrushPreviewStroke(canvas, brush, settings, color, paperColor, paperSurface);
+    renderAnyBrushPreview(canvas, brush, settings, color, paperColor, paperSurface);
   }, [brush, settings, color, paperColor, paperSurface]);
 
   return (

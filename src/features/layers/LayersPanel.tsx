@@ -1,16 +1,22 @@
 import React, { useState } from 'react';
 import {
   Plus,
+  FolderPlus,
+  Folder,
+  FolderOpen,
   Eye,
   EyeOff,
   Trash2,
   Copy,
   ChevronUp,
   ChevronDown,
+  ChevronRight,
   Lock,
   Layers,
   Eraser,
   ArrowDownToLine,
+  CornerDownRight,
+  SquareDashedBottom,
 } from 'lucide-react';
 import { BlendMode, LayerData } from '../../types/studio';
 
@@ -20,12 +26,19 @@ interface LayersPanelProps {
   layerThumbnails: Record<string, string>;
   onSelectLayer: (id: string) => void;
   onAddLayer: () => void;
+  onAddGroup: () => void;
   onDuplicateLayer: (id: string) => void;
   onDeleteLayer: (id: string) => void;
   onClearLayer: (id: string) => void;
   onMergeDown: (id: string) => void;
   onToggleVisibility: (id: string) => void;
   onToggleAlphaLock: (id: string) => void;
+  onToggleClippingMask: (id: string) => void;
+  onToggleGroupExpanded: (id: string) => void;
+  onAssignParent: (id: string, parentId: string | null) => void;
+  onToggleLayerMask: (id: string) => void;
+  onToggleMaskEnabled: (id: string) => void;
+  onSelectEditingMask: (id: string, editingMask: boolean) => void;
   onChangeOpacity: (id: string, opacity: number) => void;
   onChangeBlendMode: (id: string, mode: BlendMode) => void;
   onRenameLayer: (id: string, name: string) => void;
@@ -51,12 +64,19 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
   layerThumbnails,
   onSelectLayer,
   onAddLayer,
+  onAddGroup,
   onDuplicateLayer,
   onDeleteLayer,
   onClearLayer,
   onMergeDown,
   onToggleVisibility,
   onToggleAlphaLock,
+  onToggleClippingMask,
+  onToggleGroupExpanded,
+  onAssignParent,
+  onToggleLayerMask,
+  onToggleMaskEnabled,
+  onSelectEditingMask,
   onChangeOpacity,
   onChangeBlendMode,
   onRenameLayer,
@@ -67,7 +87,14 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
 
   const activeLayer = layers.find((l) => l.id === activeLayerId) ?? layers[0];
   const activeIdx = layers.findIndex((l) => l.id === activeLayer?.id);
+  const groups = layers.filter((l) => l.type === 'group');
   const displayLayers = [...layers].reverse();
+  const groupExpandedMap = new Map(groups.map((g) => [g.id, g.isExpanded !== false]));
+
+  const visibleRows = displayLayers.filter((l) => {
+    if (!l.parentId) return true;
+    return groupExpandedMap.get(l.parentId) !== false;
+  });
 
   return (
     <div className="space-y-3.5 text-xs">
@@ -75,19 +102,32 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-[#5F5A52]">
           <Layers className="w-4 h-4 text-[#8C6F4D]" />
-          <span className="font-mono-num text-xs font-medium">{layers.length} {layers.length === 1 ? 'layer' : 'layers'}</span>
+          <span className="font-mono-num text-xs font-medium">
+            {layers.length} {layers.length === 1 ? 'item' : 'items'}
+          </span>
         </div>
-        <button
-          type="button"
-          onClick={onAddLayer}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-xl bg-[#2B2825] text-[#FAF8F4] text-xs font-semibold hover:bg-[#1B1917] transition-colors cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>New Layer</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onAddGroup}
+            title="New Layer Group"
+            className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[40px] rounded-xl border border-[#D4CCC0] bg-[#FAF8F4] text-[#23211E] text-xs font-medium hover:bg-[#ECE7DD] transition-colors cursor-pointer"
+          >
+            <FolderPlus className="w-4 h-4" />
+            <span className="hidden sm:inline">Group</span>
+          </button>
+          <button
+            type="button"
+            onClick={onAddLayer}
+            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-xl bg-[#2B2825] text-[#FAF8F4] text-xs font-semibold hover:bg-[#1B1917] transition-colors cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Layer</span>
+          </button>
+        </div>
       </div>
 
-      {/* Active Layer Properties */}
+      {/* Active Layer / Group Properties */}
       {activeLayer && (
         <div className="rounded-xl border border-[#DDD6C9] bg-[#F2EFE8] p-3.5 space-y-3">
           <div className="flex items-center gap-2">
@@ -106,25 +146,16 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                 </option>
               ))}
             </select>
-            <button
-              type="button"
-              onClick={() => onToggleAlphaLock(activeLayer.id)}
-              className={`px-3 py-1.5 min-h-[38px] rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                activeLayer.alphaLock
-                  ? 'border-[#2B2825] bg-[#2B2825] text-[#FAF8F4]'
-                  : 'border-[#D4CCC0] bg-[#FFFFFF] text-[#4F4A43] hover:text-[#1B1917]'
-              }`}
-              title="Alpha Lock — paint only inside existing strokes"
-            >
-              <Lock className="w-3.5 h-3.5" />
-              <span>Alpha</span>
-            </button>
           </div>
 
           <div>
             <div className="flex items-center justify-between text-xs mb-1.5">
-              <span className="text-[#5F5A52]">Layer Opacity</span>
-              <span className="font-mono-num text-[#1B1917] font-medium">{Math.round(activeLayer.opacity * 100)}%</span>
+              <span className="text-[#5F5A52]">
+                {activeLayer.type === 'group' ? 'Group Opacity' : 'Layer Opacity'}
+              </span>
+              <span className="font-mono-num text-[#1B1917] font-medium">
+                {Math.round(activeLayer.opacity * 100)}%
+              </span>
             </div>
             <input
               type="range"
@@ -137,6 +168,109 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
             />
           </div>
 
+          {/* Phase 4 Advanced Controls: Alpha Lock, Clipping Mask, Layer Mask */}
+          {activeLayer.type !== 'group' && (
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                onClick={() => onToggleAlphaLock(activeLayer.id)}
+                className={`px-2 py-2 min-h-[38px] rounded-lg border text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                  activeLayer.alphaLock
+                    ? 'border-[#2B2825] bg-[#2B2825] text-[#FAF8F4]'
+                    : 'border-[#D4CCC0] bg-[#FFFFFF] text-[#4F4A43] hover:text-[#1B1917]'
+                }`}
+                title="Alpha Lock — paint only inside existing pixels"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>Alpha</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleClippingMask(activeLayer.id)}
+                className={`px-2 py-2 min-h-[38px] rounded-lg border text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                  activeLayer.clippingMask
+                    ? 'border-[#2B2825] bg-[#2B2825] text-[#FAF8F4]'
+                    : 'border-[#D4CCC0] bg-[#FFFFFF] text-[#4F4A43] hover:text-[#1B1917]'
+                }`}
+                title="Clipping Mask — clip this layer to the layer below"
+              >
+                <CornerDownRight className="w-3.5 h-3.5 shrink-0" />
+                <span>Clip</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleLayerMask(activeLayer.id)}
+                className={`px-2 py-2 min-h-[38px] rounded-lg border text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                  activeLayer.hasMask
+                    ? 'border-[#2B2825] bg-[#2B2825] text-[#FAF8F4]'
+                    : 'border-[#D4CCC0] bg-[#FFFFFF] text-[#4F4A43] hover:text-[#1B1917]'
+                }`}
+                title={activeLayer.hasMask ? 'Remove Layer Mask' : 'Add Layer Mask (paint with Eraser to hide)'}
+              >
+                <SquareDashedBottom className="w-3.5 h-3.5 shrink-0" />
+                <span>{activeLayer.hasMask ? 'Mask On' : '+ Mask'}</span>
+              </button>
+            </div>
+          )}
+
+          {/* Mask Mode Switcher when layer has a mask */}
+          {activeLayer.type !== 'group' && activeLayer.hasMask && (
+            <div className="flex items-center gap-1.5 rounded-lg bg-[#E6E0D5] p-1">
+              <button
+                type="button"
+                onClick={() => onSelectEditingMask(activeLayer.id, false)}
+                className={`flex-1 py-1.5 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                  !activeLayer.editingMask
+                    ? 'bg-[#FFFFFF] text-[#1B1917] shadow-sm'
+                    : 'text-[#5F5A52] hover:text-[#1B1917]'
+                }`}
+              >
+                Edit Art
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectEditingMask(activeLayer.id, true)}
+                className={`flex-1 py-1.5 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                  activeLayer.editingMask
+                    ? 'bg-[#2B2825] text-[#FAF8F4]'
+                    : 'text-[#5F5A52] hover:text-[#1B1917]'
+                }`}
+              >
+                Edit Mask
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleMaskEnabled(activeLayer.id)}
+                className="px-2 py-1.5 rounded-md text-[11px] font-medium border border-[#D4CCC0] bg-[#FAF8F4] text-[#4F4A43] hover:text-[#1B1917] cursor-pointer"
+                title="Temporarily toggle mask visibility"
+              >
+                {activeLayer.maskEnabled === false ? 'Show' : 'Hide'}
+              </button>
+            </div>
+          )}
+
+          {/* Assign Group if groups exist */}
+          {activeLayer.type !== 'group' && groups.length > 0 && (
+            <div className="flex items-center gap-2">
+              <label htmlFor="layer-group-select" className="text-[11px] text-[#5F5A52] shrink-0">
+                Group
+              </label>
+              <select
+                id="layer-group-select"
+                value={activeLayer.parentId ?? ''}
+                onChange={(e) => onAssignParent(activeLayer.id, e.target.value || null)}
+                className="flex-1 min-w-0 min-h-[34px] rounded-lg border border-[#D4CCC0] bg-[#FFFFFF] px-2 py-1 text-[11px] text-[#1B1917] focus:border-[#8C6F4D] focus:outline-none"
+              >
+                <option value="">None (Top level)</option>
+                {groups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="flex items-center justify-between gap-1 pt-2 border-t border-[#E0DAD0]">
             <div className="flex items-center gap-1">
               <button
@@ -144,7 +278,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                 onClick={() => onMoveLayer(activeLayer.id, 'up')}
                 disabled={activeIdx >= layers.length - 1}
                 className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[#4F4A43] hover:text-[#1B1917] hover:bg-[#E4DFD4] disabled:opacity-30 cursor-pointer"
-                title="Move layer up"
+                title="Move up"
                 aria-label="Move layer up"
               >
                 <ChevronUp className="w-4 h-4" />
@@ -154,42 +288,48 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                 onClick={() => onMoveLayer(activeLayer.id, 'down')}
                 disabled={activeIdx <= 0}
                 className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[#4F4A43] hover:text-[#1B1917] hover:bg-[#E4DFD4] disabled:opacity-30 cursor-pointer"
-                title="Move layer down"
+                title="Move down"
                 aria-label="Move layer down"
               >
                 <ChevronDown className="w-4 h-4" />
               </button>
-              <button
-                type="button"
-                onClick={() => onMergeDown(activeLayer.id)}
-                disabled={activeIdx <= 0}
-                className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[#4F4A43] hover:text-[#1B1917] hover:bg-[#E4DFD4] disabled:opacity-30 cursor-pointer"
-                title="Merge down"
-                aria-label="Merge down"
-              >
-                <ArrowDownToLine className="w-4 h-4" />
-              </button>
+              {activeLayer.type !== 'group' && (
+                <button
+                  type="button"
+                  onClick={() => onMergeDown(activeLayer.id)}
+                  disabled={activeIdx <= 0}
+                  className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[#4F4A43] hover:text-[#1B1917] hover:bg-[#E4DFD4] disabled:opacity-30 cursor-pointer"
+                  title="Merge down"
+                  aria-label="Merge down"
+                >
+                  <ArrowDownToLine className="w-4 h-4" />
+                </button>
+              )}
             </div>
 
             <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => onDuplicateLayer(activeLayer.id)}
-                className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[#4F4A43] hover:text-[#1B1917] hover:bg-[#E4DFD4] cursor-pointer"
-                title="Duplicate layer"
-                aria-label="Duplicate layer"
-              >
-                <Copy className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onClearLayer(activeLayer.id)}
-                className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[#4F4A43] hover:text-[#1B1917] hover:bg-[#E4DFD4] cursor-pointer"
-                title="Clear layer artwork"
-                aria-label="Clear layer"
-              >
-                <Eraser className="w-4 h-4" />
-              </button>
+              {activeLayer.type !== 'group' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onDuplicateLayer(activeLayer.id)}
+                    className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[#4F4A43] hover:text-[#1B1917] hover:bg-[#E4DFD4] cursor-pointer"
+                    title="Duplicate layer"
+                    aria-label="Duplicate layer"
+                  >
+                    <Copy className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onClearLayer(activeLayer.id)}
+                    className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[#4F4A43] hover:text-[#1B1917] hover:bg-[#E4DFD4] cursor-pointer"
+                    title="Clear layer artwork"
+                    aria-label="Clear layer"
+                  >
+                    <Eraser className="w-4 h-4" />
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => onDeleteLayer(activeLayer.id)}
@@ -207,10 +347,12 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
 
       {/* Layer Stack */}
       <div className="space-y-2">
-        {displayLayers.map((layer) => {
+        {visibleRows.map((layer) => {
+          const isGroup = layer.type === 'group';
           const isActive = layer.id === activeLayerId;
           const isEditing = editingId === layer.id;
           const thumb = layerThumbnails[layer.id];
+          const isIndented = Boolean(layer.parentId) || Boolean(layer.clippingMask);
 
           return (
             <div
@@ -220,22 +362,82 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                 setEditingId(layer.id);
                 setNameDraft(layer.name);
               }}
-              className={`card-shine-sm flex items-center gap-3 p-2.5 rounded-xl border cursor-pointer ${
+              className={`card-shine-sm flex items-center gap-2.5 p-2.5 rounded-xl border cursor-pointer ${
+                isIndented ? 'ml-5' : ''
+              } ${
                 isActive
                   ? 'border-[#8C6F4D] bg-[#EFE9DD]'
-                  : 'border-[#E0DAD0] bg-[#FFFFFF] hover:bg-[#F5F2EC]'
+                  : isGroup
+                    ? 'border-[#D8D0C3] bg-[#F4F0E8] hover:bg-[#EBE5D9]'
+                    : 'border-[#E0DAD0] bg-[#FFFFFF] hover:bg-[#F5F2EC]'
               }`}
             >
-              {/* Thumbnail */}
-              <div className="w-11 h-11 rounded-lg border border-[#D4CCC0] transparency-grid-light overflow-hidden shrink-0 flex items-center justify-center">
-                {thumb && (
-                  <img
-                    src={thumb}
-                    alt={`${layer.name} preview`}
-                    className="w-full h-full object-contain"
-                  />
-                )}
-              </div>
+              {layer.clippingMask && !isGroup && (
+                <CornerDownRight className="w-3.5 h-3.5 text-[#8C6F4D] shrink-0" />
+              )}
+
+              {isGroup ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleGroupExpanded(layer.id);
+                  }}
+                  className="w-9 h-9 rounded-lg border border-[#D4CCC0] bg-[#FAF8F4] flex items-center justify-center shrink-0 text-[#8C6F4D] cursor-pointer hover:bg-[#EAE3D5]"
+                  aria-label="Toggle group"
+                >
+                  {layer.isExpanded === false ? (
+                    <ChevronRight className="w-4 h-4 mr-[-2px]" />
+                  ) : null}
+                  {layer.isExpanded === false ? (
+                    <Folder className="w-4 h-4" />
+                  ) : (
+                    <FolderOpen className="w-4 h-4" />
+                  )}
+                </button>
+              ) : (
+                <div className="flex items-center gap-1 shrink-0">
+                  <div
+                    onClick={(e) => {
+                      if (layer.hasMask) {
+                        e.stopPropagation();
+                        onSelectLayer(layer.id);
+                        onSelectEditingMask(layer.id, false);
+                      }
+                    }}
+                    className={`w-10 h-10 rounded-lg border transparency-grid-light overflow-hidden flex items-center justify-center ${
+                      isActive && layer.hasMask && !layer.editingMask
+                        ? 'border-[#2B2825] ring-2 ring-[#8C6F4D]'
+                        : 'border-[#D4CCC0]'
+                    }`}
+                  >
+                    {thumb && (
+                      <img
+                        src={thumb}
+                        alt={`${layer.name} preview`}
+                        className="w-full h-full object-contain"
+                      />
+                    )}
+                  </div>
+                  {layer.hasMask && (
+                    <div
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectLayer(layer.id);
+                        onSelectEditingMask(layer.id, true);
+                      }}
+                      title="Edit Layer Mask"
+                      className={`w-8 h-10 rounded-lg border bg-[#FFFFFF] flex items-center justify-center text-[9px] font-bold uppercase text-[#5F5A52] ${
+                        isActive && layer.editingMask
+                          ? 'border-[#2B2825] ring-2 ring-[#8C6F4D] text-[#1B1917]'
+                          : 'border-[#D4CCC0]'
+                      } ${layer.maskEnabled === false ? 'opacity-40 line-through' : ''}`}
+                    >
+                      M
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Name & meta */}
               <div className="flex-1 min-w-0">
@@ -263,15 +465,16 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                 ) : (
                   <div className="text-sm font-medium text-[#1B1917] truncate">{layer.name}</div>
                 )}
-                <div className="text-[11px] text-[#6B655C] font-mono-num flex items-center gap-1 mt-0.5">
-                  <span className="capitalize">{layer.blendMode}</span>
+                <div className="text-[11px] text-[#6B655C] font-mono-num flex items-center gap-1 mt-0.5 flex-wrap">
+                  <span className="capitalize">{isGroup ? 'Group' : layer.blendMode}</span>
                   <span aria-hidden="true">·</span>
                   <span>{Math.round(layer.opacity * 100)}%</span>
-                  {layer.alphaLock && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-[#8C6F4D] font-medium">α-lock</span>
-                    </>
+                  {layer.alphaLock && <span className="text-[#8C6F4D] font-semibold">· α</span>}
+                  {layer.clippingMask && <span className="text-[#8C6F4D] font-semibold">· clip</span>}
+                  {layer.hasMask && (
+                    <span className="text-[#8C6F4D] font-semibold">
+                      · {layer.editingMask ? 'mask*' : 'mask'}
+                    </span>
                   )}
                 </div>
               </div>
@@ -283,7 +486,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                   e.stopPropagation();
                   onToggleVisibility(layer.id);
                 }}
-                className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg cursor-pointer transition-colors ${
+                className={`min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg cursor-pointer transition-colors ${
                   layer.visible
                     ? 'text-[#1B1917] hover:bg-[#E2DDD2]'
                     : 'text-[#9A9389] hover:bg-[#E2DDD2]'

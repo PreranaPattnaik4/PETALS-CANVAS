@@ -18,8 +18,6 @@ import {
   FlipHorizontal2,
   Maximize2,
   Minimize2,
-  PanelRightClose,
-  PanelRightOpen,
   PanelLeftClose,
   PanelLeftOpen,
   RotateCcw,
@@ -27,27 +25,49 @@ import {
   Copy,
   ZoomIn,
   ZoomOut,
+  Droplet,
+  BoxSelect,
+  Lasso,
+  Compass,
+  FlipHorizontal,
+  FlipVertical,
+  Check,
+  X,
+  Trash2,
+  PaintBucket,
+  Waves,
+  Sparkles,
+  Video,
+  Shapes,
+  Grid2x2,
+  ImagePlus,
 } from 'lucide-react';
 import {
-  BlendMode,
+  BrushCategory,
   BrushDefinition,
   BrushSettings,
   CanvasDocument,
   ColorPalette,
   LayerData,
   PaperSettings,
+  PerspectiveGuideState,
+  PerspectiveMode,
   RulerState,
+  SelectionRegion,
   StrokePoint,
   StudioAppSettings,
   SymmetryMode,
   ToolId,
+  TransformState,
 } from '../../types/studio';
 import {
-  beginGraphiteStroke,
-  continueGraphiteStroke,
-  createGraphiteSession,
-  GraphiteStrokeSession,
-} from '../../engines/graphite/graphiteEngine';
+  AnyBrushSession,
+  beginBrushStroke,
+  continueBrushStroke,
+  createBrushSession,
+  endBrushStroke,
+} from '../../engines/strokeDispatcher';
+import { BRUSH_CATEGORIES } from '../../engines/brushRegistry';
 import { resolvePressure, snapToRuler, stabilizePoint } from '../../engines/core/strokeMath';
 import { getPaperOverlayTile } from '../../utils/paperTexture';
 import { rgbToHex } from '../../utils/color';
@@ -58,6 +78,81 @@ import { ColorStudioPanel } from '../colors/ColorStudioPanel';
 import { LayersPanel } from '../layers/LayersPanel';
 import { CanvasSettingsModal } from './CanvasSettingsModal';
 import { ExportModal } from '../export/ExportModal';
+import { BLEND_TO_COMPOSITE, compositeLayerStack } from './layerCompositor';
+import {
+  drawMarchingAnts,
+  drawPerspectiveGuides,
+  drawTransformHandles,
+  getSelectionBounds,
+  traceSelectionPath,
+} from './selectionUtils';
+import {
+  DockZone,
+  HistoryLogItem,
+  PanelId,
+  ReferenceImageItem,
+  WorkspaceLayout,
+  WorkspacePreset,
+} from '../../types/workspace';
+import {
+  BUILT_IN_WORKSPACE_PRESETS,
+  cloneLayout,
+  createDefaultLayout,
+  loadActivePresetId,
+  loadCustomWorkspacePresets,
+  loadWorkspaceLayoutAsync,
+  loadWorkspaceLayoutSync,
+  saveActivePresetId,
+  saveCustomWorkspacePresets,
+  saveWorkspaceLayout,
+} from '../../storage/workspaceStorage';
+import { WorkspaceSubheader } from '../workspace/WorkspaceSubheader';
+import { WorkspaceCustomizeModal } from '../workspace/WorkspaceCustomizeModal';
+import {
+  DockColumn,
+  DockDropOverlay,
+  FloatingPanelWindow,
+  usePanelDragController,
+} from '../workspace/DockablePanelSystem';
+import { MediaLibraryPanel } from '../workspace/panels/MediaLibraryPanel';
+import { BrushPresetsPanel } from '../workspace/panels/BrushPresetsPanel';
+import { SymmetryPanel } from '../workspace/panels/SymmetryPanel';
+import { NavigatorPanel } from '../workspace/panels/NavigatorPanel';
+import { HistoryPanel } from '../workspace/panels/HistoryPanel';
+import { PaperTexturePanel } from '../workspace/panels/PaperTexturePanel';
+import { ReferenceImagesPanel } from '../workspace/panels/ReferenceImagesPanel';
+import { ToolOptionsPanel } from '../workspace/panels/ToolOptionsPanel';
+import {
+  BrushDynamicsConfig,
+  ColorDropSettings,
+  DEFAULT_BRUSH_DYNAMICS,
+  DEFAULT_QUICK_MENU_SLOTS,
+  DrawingGuideConfig,
+  QuickMenuActionId,
+  QuickShapeResult,
+  SketchbookPage,
+  TimelapseOp,
+  TimelapseSettings,
+} from '../../types/creative';
+import {
+  drawQuickShapeOverlay,
+  quickShapeToStrokePoints,
+  recognizeQuickShape,
+} from '../../engines/creative/quickShapeEngine';
+import {
+  drawAdvancedGuides,
+  snapPointWithDrawingAssist,
+} from '../../engines/creative/drawingGuidesEngine';
+import { applyColorDropFill } from '../../engines/creative/colorDropEngine';
+import { DrawingGuidePanel } from '../creative/DrawingGuidePanel';
+import { QuickMenuModal } from '../creative/QuickMenuModal';
+import { ReferenceCompanion } from '../creative/ReferenceCompanion';
+import { TimelapseStudioModal } from '../creative/TimelapseStudioModal';
+import { LiquifyStudioModal } from '../creative/LiquifyStudioModal';
+import { EffectsStudioModal } from '../creative/EffectsStudioModal';
+import { PageAssistPanel } from '../creative/PageAssistPanel';
+import { BrushDynamicsPanel } from '../creative/BrushDynamicsPanel';
+import { ColorDropBar } from '../creative/ColorDropBar';
 
 interface DrawingWorkspaceProps {
   initialDocument: CanvasDocument;
@@ -76,26 +171,12 @@ interface DrawingWorkspaceProps {
   onUpdateAppSettings: (settings: StudioAppSettings) => void;
 }
 
-type RightTab = 'brushes' | 'settings' | 'color' | 'layers';
-
 interface HistoryEntry {
   layers: LayerData[];
   activeLayerId: string;
   canvases: Map<string, HTMLCanvasElement>;
+  masks: Map<string, HTMLCanvasElement>;
 }
-
-const BLEND_TO_COMPOSITE: Record<BlendMode, GlobalCompositeOperation> = {
-  normal: 'source-over',
-  multiply: 'multiply',
-  screen: 'screen',
-  overlay: 'overlay',
-  'soft-light': 'soft-light',
-  'hard-light': 'hard-light',
-  darken: 'darken',
-  lighten: 'lighten',
-  'color-dodge': 'color-dodge',
-  'color-burn': 'color-burn',
-};
 
 function cloneCanvas(source: HTMLCanvasElement): HTMLCanvasElement {
   const copy = document.createElement('canvas');
@@ -133,18 +214,29 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
   const [tool, setTool] = useState<ToolId>('brush');
   const [activeBrushId, setActiveBrushId] = useState<string>(initialBrushId);
   const [activeEraserId, setActiveEraserId] = useState<string>('soft-eraser');
+  const [activeBlenderId, setActiveBlenderId] = useState<string>('soft-smudge');
+  const [brushCategoryFilter, setBrushCategoryFilter] = useState<BrushCategory | 'all'>('all');
   const [brushSettingsMap, setBrushSettingsMap] = useState<Record<string, BrushSettings>>(() => {
     const map: Record<string, BrushSettings> = {};
     for (const b of allBrushes) map[b.id] = { ...b.defaultSettings };
     return map;
   });
 
-  const [rightTab, setRightTab] = useState<RightTab>('brushes');
   const [leftOpen, setLeftOpen] = useState(true);
-  const [rightOpen, setRightOpen] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 960 : true
-  );
   const [fullscreen, setFullscreen] = useState(false);
+
+  // Customizable Workspace & Dockable Panel State (kept separate from drawing engine state)
+  const [wsLayout, setWsLayout] = useState<WorkspaceLayout>(() => loadWorkspaceLayoutSync());
+  const [customPresets, setCustomPresets] = useState<WorkspacePreset[]>(() => loadCustomWorkspacePresets());
+  const [activePresetId, setActivePresetId] = useState<string>(() => loadActivePresetId());
+  const [showCustomizeWorkspace, setShowCustomizeWorkspace] = useState(false);
+  const [referenceImages, setReferenceImages] = useState<ReferenceImageItem[]>([]);
+  const [historyLog, setHistoryLog] = useState<HistoryLogItem[]>([]);
+  const [undoCount, setUndoCount] = useState(0);
+  const [redoCount, setRedoCount] = useState(0);
+  const [navThumbUrl, setNavThumbUrl] = useState('');
+  const nextZIndexRef = useRef(60);
+  const wsHydratedRef = useRef(false);
 
   const [showCanvasSettings, setShowCanvasSettings] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
@@ -158,6 +250,95 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
     angle: 0,
     length: Math.max(400, initialDocument.width * 0.72),
   });
+
+  const [perspective, setPerspective] = useState<PerspectiveGuideState>({
+    mode: 'off',
+    horizonY: initialDocument.height * 0.45,
+    vp1X: initialDocument.width * 0.25,
+    vp2X: initialDocument.width * 0.75,
+  });
+
+  const [selection, setSelection] = useState<SelectionRegion | null>(null);
+  const [transformActive, setTransformActive] = useState(false);
+
+  // ---- Advanced Creative Tools State (Modules 1–10) ----
+  const [quickShapeEnabled, setQuickShapeEnabled] = useState(true);
+  const [pendingQuickShape, setPendingQuickShape] = useState<QuickShapeResult | null>(null);
+  const pendingQuickShapeRef = useRef<QuickShapeResult | null>(null);
+  pendingQuickShapeRef.current = pendingQuickShape;
+  const strokePointsBufferRef = useRef<StrokePoint[]>([]);
+  const quickShapeTimerRef = useRef<number | null>(null);
+
+  const [guideConfig, setGuideConfig] = useState<DrawingGuideConfig>({
+    visible: false,
+    type: 'none',
+    perspectiveMode: '1-point',
+    horizonY: initialDocument.height * 0.45,
+    vp1X: initialDocument.width * 0.25,
+    vp2X: initialDocument.width * 0.75,
+    vp3X: initialDocument.width * 0.5,
+    vp3Y: initialDocument.height * 0.9,
+    gridSpacing: 96,
+    opacity: 0.65,
+    color: '#2563EB',
+    drawingAssist: false,
+    symmetry: 'off',
+    radialSegments: 8,
+    includeInExport: false,
+  });
+  const guideConfigRef = useRef<DrawingGuideConfig>(guideConfig);
+  guideConfigRef.current = guideConfig;
+  const assistStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const [quickMenuOpen, setQuickMenuOpen] = useState(false);
+  const [quickMenuSlots, setQuickMenuSlots] = useState<QuickMenuActionId[]>(() => {
+    try {
+      const saved = localStorage.getItem('petals_quickmenu_slots_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved) as QuickMenuActionId[];
+        if (Array.isArray(parsed) && parsed.length === 8) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_QUICK_MENU_SLOTS;
+  });
+
+  const [showRefCompanion, setShowRefCompanion] = useState(false);
+  const [showTimelapseModal, setShowTimelapseModal] = useState(false);
+  const [timelapseSettings, setTimelapseSettings] = useState<TimelapseSettings>({
+    recording: true,
+    quality: 'standard',
+  });
+  const timelapseOpsRef = useRef<TimelapseOp[]>([]);
+  const [timelapseCount, setTimelapseCount] = useState(0);
+
+  const [colorDropActive, setColorDropActive] = useState(false);
+  const [colorDropSettings, setColorDropSettings] = useState<ColorDropSettings>({
+    threshold: 22,
+    gapClosing: 1,
+    contiguous: true,
+    useReferenceLayer: false,
+    recolorSelectionOnly: true,
+  });
+
+  const [showLiquifyModal, setShowLiquifyModal] = useState(false);
+  const [showEffectsModal, setShowEffectsModal] = useState(false);
+
+  const [brushDynamics, setBrushDynamics] = useState<BrushDynamicsConfig>(DEFAULT_BRUSH_DYNAMICS);
+
+  const [pages, setPages] = useState<SketchbookPage[]>(() => [
+    {
+      id: `page_${Date.now()}`,
+      name: 'Page 1',
+      layers: initialDocument.layers.map((l) => ({ ...l })),
+      activeLayerId: initialDocument.activeLayerId,
+      paper: { ...initialDocument.paper },
+      layerDataUrls: {},
+      maskDataUrls: {},
+    },
+  ]);
+  const [activePageId, setActivePageId] = useState<string>(() => pages[0].id);
 
   const [saveState, setSaveState] = useState<'saved' | 'dirty' | 'saving'>('saved');
   const [statusNote, setStatusNote] = useState<string>('Ready');
@@ -173,11 +354,16 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
   const viewportContainerRef = useRef<HTMLDivElement | null>(null);
   const viewportCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const layerCanvasesRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const layerMasksRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const strokeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const undoStackRef = useRef<HistoryEntry[]>([]);
   const redoStackRef = useRef<HistoryEntry[]>([]);
   const rafIdRef = useRef<number | null>(null);
   const cursorPosRef = useRef<{ x: number; y: number; visible: boolean }>({ x: 0, y: 0, visible: false });
+  const selectionRef = useRef<SelectionRegion | null>(null);
+  selectionRef.current = selection;
+  const transformRef = useRef<TransformState | null>(null);
+  const antsOffsetRef = useRef(0);
 
   const viewRef = useRef({
     offsetX: 0,
@@ -186,7 +372,7 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
     rotation: 0, // radians
   });
 
-  const activeSessionRef = useRef<GraphiteStrokeSession | null>(null);
+  const activeSessionRef = useRef<AnyBrushSession | null>(null);
   const lastRawPointRef = useRef<StrokePoint | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
   const isDrawingRef = useRef(false);
@@ -196,6 +382,19 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
   const moveLayerOriginRef = useRef<{ x: number; y: number; snapshot: HTMLCanvasElement | null } | null>(null);
   const shapeStartRef = useRef<{ x: number; y: number } | null>(null);
   const rulerDragRef = useRef<{ mode: 'move' | 'rotate'; startX: number; startY: number; origX: number; origY: number; origAngle: number } | null>(null);
+  const perspDragRef = useRef<'horizon' | 'vp1' | 'vp2' | 'vp3' | null>(null);
+  const transformDragRef = useRef<{
+    mode: 'move' | 'scale' | 'rotate';
+    startX: number;
+    startY: number;
+    origCx: number;
+    origCy: number;
+    origScaleX: number;
+    origScaleY: number;
+    origRotation: number;
+    startDist: number;
+    startAngle: number;
+  } | null>(null);
 
   // Multi-touch gesture tracking
   const touchesRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -214,7 +413,8 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
   const docRef = useRef(doc);
   docRef.current = doc;
 
-  const activeToolBrushId = tool === 'eraser' ? activeEraserId : activeBrushId;
+  const activeToolBrushId =
+    tool === 'eraser' ? activeEraserId : tool === 'smudge' ? activeBlenderId : activeBrushId;
   const activeBrush =
     allBrushes.find((b) => b.id === activeToolBrushId) ?? allBrushes[0];
   const activeSettings: BrushSettings =
@@ -227,9 +427,10 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
     symmetry,
     viewFlipH,
     ruler,
+    perspective,
     appSettings,
   });
-  stateRef.current = { tool, activeBrush, activeSettings, symmetry, viewFlipH, ruler, appSettings };
+  stateRef.current = { tool, activeBrush, activeSettings, symmetry, viewFlipH, ruler, perspective, appSettings };
 
   const updateActiveBrushSetting = <K extends keyof BrushSettings>(
     key: K,
@@ -301,7 +502,7 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
 
     const currentDoc = docRef.current;
     const { offsetX, offsetY, zoom, rotation } = viewRef.current;
-    const { viewFlipH: flipH, symmetry: sym, ruler: rl, tool: curTool, activeSettings: bs, activeBrush: ab, appSettings: aSet } = stateRef.current;
+    const { viewFlipH: flipH, symmetry: sym, ruler: rl, perspective: persp, tool: curTool, activeSettings: bs, activeBrush: ab, appSettings: aSet } = stateRef.current;
 
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -366,32 +567,46 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
       }
     }
 
-    // Composite all visible layers
+    // Composite all visible layers (respecting Groups, Clipping Masks, Layer Masks, and live strokes)
     const strokeCanvas = strokeCanvasRef.current;
-    for (const layer of currentDoc.layers) {
-      if (!layer.visible) continue;
-      const layerCanvas = layerCanvasesRef.current.get(layer.id);
-      if (!layerCanvas) continue;
+    const activeLayerObj = currentDoc.layers.find((l) => l.id === currentDoc.activeLayerId);
+    const showLiveStroke =
+      isDrawingRef.current &&
+      strokeCanvas &&
+      curTool !== 'eraser' &&
+      curTool !== 'smudge' &&
+      curTool !== 'select-rect' &&
+      curTool !== 'select-lasso' &&
+      curTool !== 'transform' &&
+      !activeLayerObj?.editingMask;
 
-      ctx.save();
-      ctx.globalAlpha = layer.opacity;
-      ctx.globalCompositeOperation = BLEND_TO_COMPOSITE[layer.blendMode] ?? 'source-over';
-      ctx.drawImage(layerCanvas, 0, 0);
+    compositeLayerStack(
+      ctx,
+      currentDoc.layers,
+      layerCanvasesRef.current,
+      layerMasksRef.current,
+      currentDoc.width,
+      currentDoc.height,
+      currentDoc.width,
+      currentDoc.height,
+      showLiveStroke && strokeCanvas ? { layerId: currentDoc.activeLayerId, canvas: strokeCanvas } : undefined
+    );
 
-      // Show active graphite/shape stroke in-place inside active layer stack
-      if (
-        isDrawingRef.current &&
-        strokeCanvas &&
-        layer.id === currentDoc.activeLayerId &&
-        curTool !== 'eraser'
-      ) {
-        ctx.drawImage(strokeCanvas, 0, 0);
-      }
-      ctx.restore();
+    // Advanced Drawing Guides (2D Grid, Isometric, 1/2/3-pt Perspective, Radial Symmetry)
+    drawAdvancedGuides(ctx, guideConfigRef.current, currentDoc.width, currentDoc.height, zoom);
+
+    // Fallback to legacy quick Perspective guide button when advanced guide type is none
+    if (guideConfigRef.current.type === 'none' && persp.mode !== 'off') {
+      drawPerspectiveGuides(ctx, persp, currentDoc.width, currentDoc.height, zoom);
     }
 
-    // Symmetry guides
-    if (sym !== 'off') {
+    // QuickShape live overlay preview
+    if (pendingQuickShapeRef.current) {
+      drawQuickShapeOverlay(ctx, pendingQuickShapeRef.current, zoom);
+    }
+
+    // Legacy quick Symmetry guides (kept synchronized)
+    if (sym !== 'off' && guideConfigRef.current.symmetry === 'off') {
       ctx.save();
       ctx.strokeStyle = 'rgba(140, 111, 77, 0.72)';
       ctx.lineWidth = Math.max(1, 1.5 / zoom);
@@ -424,14 +639,12 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
       ctx.fillRect(-half, -rulerH / 2, rl.length, rulerH);
       ctx.strokeRect(-half, -rulerH / 2, rl.length, rulerH);
 
-      // Center snap edge line
       ctx.strokeStyle = 'rgba(231, 216, 195, 0.9)';
       ctx.beginPath();
       ctx.moveTo(-half, 0);
       ctx.lineTo(half, 0);
       ctx.stroke();
 
-      // Rotate handles on ends
       const handleR = Math.max(6, 9 / zoom);
       ctx.fillStyle = '#D4BEA0';
       ctx.beginPath();
@@ -439,6 +652,16 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
       ctx.arc(half, 0, handleR, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
+    }
+
+    // Selection marching ants overlay
+    if (selectionRef.current) {
+      drawMarchingAnts(ctx, selectionRef.current, zoom, antsOffsetRef.current);
+    }
+
+    // Interactive Transform bounding box & handles
+    if (transformRef.current?.active) {
+      drawTransformHandles(ctx, transformRef.current, zoom);
     }
 
     ctx.restore(); // end artboard clip
@@ -449,7 +672,7 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
       aSet.showCursorOutline &&
       cursorPosRef.current.visible &&
       !isPanningRef.current &&
-      (curTool === 'brush' || curTool === 'eraser' || curTool === 'line' || curTool === 'rect' || curTool === 'ellipse')
+      (curTool === 'brush' || curTool === 'eraser' || curTool === 'smudge' || curTool === 'line' || curTool === 'rect' || curTool === 'ellipse')
     ) {
       const r = Math.max(2.5, (bs.size * ab.widthScale * zoom) / 2);
       ctx.save();
@@ -492,36 +715,72 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
     setLayerThumbs((prev) => ({ ...prev, [layerId]: url }));
   }, []);
 
-  // Initialize offscreen layer canvases & load persisted PNG data
+  // Initialize offscreen layer canvases, masks & load persisted PNG data
   useEffect(() => {
     const map = new Map<string, HTMLCanvasElement>();
+    const maskMap = new Map<string, HTMLCanvasElement>();
     strokeCanvasRef.current = makeBlankCanvas(initialDocument.width, initialDocument.height);
 
     let active = true;
     const promises = initialDocument.layers.map(
       (layer) =>
         new Promise<void>((resolve) => {
+          const tasks: Array<Promise<void>> = [];
           const c = makeBlankCanvas(initialDocument.width, initialDocument.height);
           map.set(layer.id, c);
           if (layer.dataUrl) {
-            const img = new Image();
-            img.onload = () => {
-              if (!active) return resolve();
-              const ctx = c.getContext('2d');
-              if (ctx) ctx.drawImage(img, 0, 0, c.width, c.height);
-              refreshLayerThumbnail(layer.id);
-              resolve();
-            };
-            img.onerror = () => resolve();
-            img.src = layer.dataUrl;
+            tasks.push(
+              new Promise<void>((res) => {
+                const img = new Image();
+                img.onload = () => {
+                  if (active) {
+                    const ctx = c.getContext('2d');
+                    if (ctx) ctx.drawImage(img, 0, 0, c.width, c.height);
+                    refreshLayerThumbnail(layer.id);
+                  }
+                  res();
+                };
+                img.onerror = () => res();
+                img.src = layer.dataUrl!;
+              })
+            );
           } else {
             refreshLayerThumbnail(layer.id);
-            resolve();
           }
+
+          if (layer.hasMask) {
+            const mc = makeBlankCanvas(initialDocument.width, initialDocument.height);
+            maskMap.set(layer.id, mc);
+            if (layer.maskDataUrl) {
+              tasks.push(
+                new Promise<void>((res) => {
+                  const img = new Image();
+                  img.onload = () => {
+                    if (active) {
+                      const mCtx = mc.getContext('2d');
+                      if (mCtx) mCtx.drawImage(img, 0, 0, mc.width, mc.height);
+                    }
+                    res();
+                  };
+                  img.onerror = () => res();
+                  img.src = layer.maskDataUrl!;
+                })
+              );
+            } else {
+              const mCtx = mc.getContext('2d');
+              if (mCtx) {
+                mCtx.fillStyle = '#FFFFFF';
+                mCtx.fillRect(0, 0, mc.width, mc.height);
+              }
+            }
+          }
+
+          void Promise.all(tasks).then(() => resolve());
         })
     );
 
     layerCanvasesRef.current = map;
+    layerMasksRef.current = maskMap;
     undoStackRef.current = [];
     redoStackRef.current = [];
     setCanUndo(false);
@@ -542,7 +801,17 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
   // Re-render when visual state changes
   useEffect(() => {
     scheduleRender();
-  }, [doc, symmetry, viewFlipH, ruler, scheduleRender]);
+  }, [doc, symmetry, viewFlipH, ruler, perspective, selection, scheduleRender]);
+
+  // Gentle marching ants animation when selection is active
+  useEffect(() => {
+    if (!selection) return;
+    const id = window.setInterval(() => {
+      antsOffsetRef.current = (antsOffsetRef.current + 1.5) % 12;
+      scheduleRender();
+    }, 120);
+    return () => window.clearInterval(id);
+  }, [selection, scheduleRender]);
 
   // ResizeObserver for responsive viewport
   useEffect(() => {
@@ -575,25 +844,27 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
     };
   };
 
-  // Build snapshot entry for Undo/Redo
+  // Build snapshot entry for Undo/Redo (includes Layer Masks)
   const pushUndoSnapshot = useCallback(
     (modifiedLayerId?: string) => {
       const currentDoc = docRef.current;
       const canvases = new Map<string, HTMLCanvasElement>();
+      const masks = new Map<string, HTMLCanvasElement>();
       for (const l of currentDoc.layers) {
         const c = layerCanvasesRef.current.get(l.id);
-        if (!c) continue;
-        // Clone only the targeted layer, share references for untouched layers
-        if (!modifiedLayerId || l.id === modifiedLayerId) {
-          canvases.set(l.id, cloneCanvas(c));
-        } else {
-          canvases.set(l.id, c);
+        if (c) {
+          canvases.set(l.id, !modifiedLayerId || l.id === modifiedLayerId ? cloneCanvas(c) : c);
+        }
+        const m = layerMasksRef.current.get(l.id);
+        if (m) {
+          masks.set(l.id, !modifiedLayerId || l.id === modifiedLayerId ? cloneCanvas(m) : m);
         }
       }
       undoStackRef.current.push({
         layers: currentDoc.layers.map((l) => ({ ...l })),
         activeLayerId: currentDoc.activeLayerId,
         canvases,
+        masks,
       });
       const limit = appSettings.maxUndoSteps;
       if (undoStackRef.current.length > limit) {
@@ -602,6 +873,10 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
       redoStackRef.current = [];
       setCanUndo(undoStackRef.current.length > 0);
       setCanRedo(false);
+      setUndoCount(undoStackRef.current.length);
+      setRedoCount(0);
+      const label = modifiedLayerId ? `${stateRef.current.tool === 'eraser' ? 'Eraser' : stateRef.current.tool === 'smudge' ? 'Blend' : stateRef.current.activeBrush.name}` : 'Layer Edit';
+      setHistoryLog((prev) => [{ id: `h_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, label, time: Date.now() }, ...prev].slice(0, 40));
     },
     [appSettings.maxUndoSteps]
   );
@@ -614,11 +889,15 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
   const restoreEntry = useCallback(
     (entry: HistoryEntry) => {
       const nextMap = new Map<string, HTMLCanvasElement>();
+      const nextMasks = new Map<string, HTMLCanvasElement>();
       for (const l of entry.layers) {
         const c = entry.canvases.get(l.id);
         nextMap.set(l.id, c ? cloneCanvas(c) : makeBlankCanvas(docRef.current.width, docRef.current.height));
+        const m = entry.masks.get(l.id);
+        if (m) nextMasks.set(l.id, cloneCanvas(m));
       }
       layerCanvasesRef.current = nextMap;
+      layerMasksRef.current = nextMasks;
       setDoc((prev) => ({
         ...prev,
         layers: entry.layers.map((l) => ({ ...l })),
@@ -638,18 +917,24 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
     if (stack.length === 0) return;
     const prevEntry = stack.pop()!;
     const currentCanvases = new Map<string, HTMLCanvasElement>();
+    const currentMasks = new Map<string, HTMLCanvasElement>();
     for (const l of docRef.current.layers) {
       const c = layerCanvasesRef.current.get(l.id);
       if (c) currentCanvases.set(l.id, cloneCanvas(c));
+      const m = layerMasksRef.current.get(l.id);
+      if (m) currentMasks.set(l.id, cloneCanvas(m));
     }
     redoStackRef.current.push({
       layers: docRef.current.layers.map((l) => ({ ...l })),
       activeLayerId: docRef.current.activeLayerId,
       canvases: currentCanvases,
+      masks: currentMasks,
     });
     restoreEntry(prevEntry);
     setCanUndo(stack.length > 0);
     setCanRedo(redoStackRef.current.length > 0);
+    setUndoCount(stack.length);
+    setRedoCount(redoStackRef.current.length);
     setStatusNote('Undo');
   }, [restoreEntry]);
 
@@ -658,18 +943,24 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
     if (stack.length === 0) return;
     const nextEntry = stack.pop()!;
     const currentCanvases = new Map<string, HTMLCanvasElement>();
+    const currentMasks = new Map<string, HTMLCanvasElement>();
     for (const l of docRef.current.layers) {
       const c = layerCanvasesRef.current.get(l.id);
       if (c) currentCanvases.set(l.id, cloneCanvas(c));
+      const m = layerMasksRef.current.get(l.id);
+      if (m) currentMasks.set(l.id, cloneCanvas(m));
     }
     undoStackRef.current.push({
       layers: docRef.current.layers.map((l) => ({ ...l })),
       activeLayerId: docRef.current.activeLayerId,
       canvases: currentCanvases,
+      masks: currentMasks,
     });
     restoreEntry(nextEntry);
     setCanUndo(undoStackRef.current.length > 0);
     setCanRedo(redoStackRef.current.length > 0);
+    setUndoCount(undoStackRef.current.length);
+    setRedoCount(redoStackRef.current.length);
     setStatusNote('Redo');
   }, [restoreEntry]);
 
@@ -707,14 +998,24 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
         }
       }
 
-      for (const layer of currentDoc.layers) {
-        if (!layer.visible) continue;
-        const lc = layerCanvasesRef.current.get(layer.id);
-        if (!lc) continue;
+      compositeLayerStack(
+        ctx,
+        currentDoc.layers,
+        layerCanvasesRef.current,
+        layerMasksRef.current,
+        currentDoc.width,
+        currentDoc.height,
+        width,
+        height
+      );
+
+      // Include Drawing Guides in exported artwork only when explicitly requested
+      if (guideConfigRef.current.includeInExport && guideConfigRef.current.visible) {
+        const sx = width / currentDoc.width;
+        const sy = height / currentDoc.height;
         ctx.save();
-        ctx.globalAlpha = layer.opacity;
-        ctx.globalCompositeOperation = BLEND_TO_COMPOSITE[layer.blendMode] ?? 'source-over';
-        ctx.drawImage(lc, 0, 0, width, height);
+        ctx.scale(sx, sy);
+        drawAdvancedGuides(ctx, guideConfigRef.current, currentDoc.width, currentDoc.height, Math.max(0.2, sx));
         ctx.restore();
       }
       return out;
@@ -727,9 +1028,11 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
     const currentDoc = docRef.current;
     const serializedLayers: LayerData[] = currentDoc.layers.map((l) => {
       const lc = layerCanvasesRef.current.get(l.id);
+      const mc = layerMasksRef.current.get(l.id);
       return {
         ...l,
-        dataUrl: lc ? lc.toDataURL('image/png') : l.dataUrl,
+        dataUrl: l.type === 'group' ? undefined : lc ? lc.toDataURL('image/png') : l.dataUrl,
+        maskDataUrl: l.hasMask && mc ? mc.toDataURL('image/png') : l.maskDataUrl,
       };
     });
 
@@ -803,7 +1106,7 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
     onUpdateRecentColors(next);
   };
 
-  // Draw shape perimeter with real graphite engine
+  // Draw shape perimeter with active dedicated brush engine
   const drawShapeWithGraphite = (
     ctx: CanvasRenderingContext2D,
     kind: 'line' | 'rect' | 'ellipse',
@@ -813,7 +1116,7 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
     y1: number
   ) => {
     const { activeBrush: ab, activeSettings: bs, symmetry: sym } = stateRef.current;
-    const session = createGraphiteSession(
+    const session = createBrushSession(
       ab,
       bs,
       docRef.current.foregroundColor,
@@ -835,9 +1138,10 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
           time: idx * 10,
           pointerType: 'pen',
         };
-        if (idx === 0) beginGraphiteStroke(ctx, session, sp);
-        else continueGraphiteStroke(ctx, session, sp);
+        if (idx === 0) beginBrushStroke(ctx, session, sp);
+        else continueBrushStroke(ctx, session, sp);
       });
+      endBrushStroke(ctx, session);
     };
 
     if (kind === 'line') {
@@ -868,6 +1172,141 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
     }
   };
 
+  // Render active TransformState preview back onto the layer canvas
+  const redrawTransformPreview = useCallback((tf: TransformState, layerId: string) => {
+    const lc = layerCanvasesRef.current.get(layerId);
+    const ctx = lc?.getContext('2d');
+    if (!lc || !ctx) return;
+    ctx.clearRect(0, 0, lc.width, lc.height);
+    ctx.drawImage(tf.baseCanvas, 0, 0);
+    ctx.save();
+    ctx.translate(tf.cx, tf.cy);
+    ctx.rotate(tf.rotation);
+    ctx.scale(tf.flipX ? -tf.scaleX : tf.scaleX, tf.flipY ? -tf.scaleY : tf.scaleY);
+    ctx.drawImage(tf.sourceCanvas, -tf.origW / 2, -tf.origH / 2, tf.origW, tf.origH);
+    ctx.restore();
+    scheduleRender();
+  }, [scheduleRender]);
+
+  // Lift active layer OR selected region into interactive Transform mode
+  const startTransform = useCallback(() => {
+    const activeLayer = docRef.current.layers.find((l) => l.id === docRef.current.activeLayerId);
+    if (!activeLayer || activeLayer.type === 'group') return;
+    const lc = layerCanvasesRef.current.get(activeLayer.id);
+    if (!lc) return;
+
+    pushUndoSnapshot(activeLayer.id);
+    const sel = selectionRef.current;
+    const bounds = sel ? getSelectionBounds(sel) : null;
+
+    const baseCanvas = cloneCanvas(lc);
+    const sourceCanvas = document.createElement('canvas');
+
+    if (sel && bounds) {
+      sourceCanvas.width = Math.max(2, Math.round(bounds.w));
+      sourceCanvas.height = Math.max(2, Math.round(bounds.h));
+      const sCtx = sourceCanvas.getContext('2d');
+      if (sCtx) {
+        sCtx.save();
+        sCtx.translate(-bounds.x, -bounds.y);
+        traceSelectionPath(sCtx, sel);
+        sCtx.clip();
+        sCtx.drawImage(lc, 0, 0);
+        sCtx.restore();
+      }
+      const bCtx = baseCanvas.getContext('2d');
+      if (bCtx) {
+        bCtx.save();
+        traceSelectionPath(bCtx, sel);
+        bCtx.clip();
+        bCtx.clearRect(0, 0, baseCanvas.width, baseCanvas.height);
+        bCtx.restore();
+      }
+      transformRef.current = {
+        active: true,
+        cx: bounds.x + bounds.w / 2,
+        cy: bounds.y + bounds.h / 2,
+        origW: sourceCanvas.width,
+        origH: sourceCanvas.height,
+        scaleX: 1,
+        scaleY: 1,
+        rotation: 0,
+        flipX: false,
+        flipY: false,
+        sourceCanvas,
+        baseCanvas,
+      };
+      setSelection(null);
+    } else {
+      sourceCanvas.width = lc.width;
+      sourceCanvas.height = lc.height;
+      sourceCanvas.getContext('2d')?.drawImage(lc, 0, 0);
+      baseCanvas.getContext('2d')?.clearRect(0, 0, baseCanvas.width, baseCanvas.height);
+      transformRef.current = {
+        active: true,
+        cx: lc.width / 2,
+        cy: lc.height / 2,
+        origW: lc.width,
+        origH: lc.height,
+        scaleX: 1,
+        scaleY: 1,
+        rotation: 0,
+        flipX: false,
+        flipY: false,
+        sourceCanvas,
+        baseCanvas,
+      };
+    }
+
+    setTool('transform');
+    setTransformActive(true);
+    setStatusNote('Transform active');
+    redrawTransformPreview(transformRef.current, activeLayer.id);
+  }, [pushUndoSnapshot, redrawTransformPreview]);
+
+  const applyTransform = useCallback(() => {
+    const tf = transformRef.current;
+    if (!tf) return;
+    transformRef.current = null;
+    setTransformActive(false);
+    refreshLayerThumbnail(docRef.current.activeLayerId);
+    markDirty();
+    setTool('brush');
+    setStatusNote('Transform applied');
+    scheduleRender();
+  }, [markDirty, refreshLayerThumbnail, scheduleRender]);
+
+  const cancelTransform = useCallback(() => {
+    const tf = transformRef.current;
+    if (!tf) return;
+    transformRef.current = null;
+    setTransformActive(false);
+    handleUndo();
+    setTool('brush');
+    setStatusNote('Transform canceled');
+  }, [handleUndo]);
+
+  const deleteSelectionPixels = useCallback(() => {
+    const sel = selectionRef.current;
+    const activeLayer = docRef.current.layers.find((l) => l.id === docRef.current.activeLayerId);
+    const lc = activeLayer ? layerCanvasesRef.current.get(activeLayer.id) : null;
+    if (!sel || !activeLayer || !lc) return;
+    pushUndoSnapshot(activeLayer.id);
+    const ctx = lc.getContext('2d');
+    if (ctx) {
+      ctx.save();
+      traceSelectionPath(ctx, sel);
+      ctx.clip();
+      ctx.clearRect(0, 0, lc.width, lc.height);
+      ctx.restore();
+    }
+    setSelection(null);
+    refreshLayerThumbnail(activeLayer.id);
+    markDirty();
+    scheduleRender();
+    setStatusNote('Selection cleared');
+  }, [markDirty, pushUndoSnapshot, refreshLayerThumbnail, scheduleRender]);
+
   // Pointer Event Handlers
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvasEl = viewportCanvasRef.current;
@@ -883,14 +1322,12 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
     if (e.pointerType === 'touch') {
       touchesRef.current.set(e.pointerId, { x: sx, y: sy });
       if (touchesRef.current.size === 2) {
-        // Cancel any in-progress accidental single-touch mark
         if (isDrawingRef.current) {
           isDrawingRef.current = false;
           activeSessionRef.current = null;
           const sc = strokeCanvasRef.current;
           sc?.getContext('2d')?.clearRect(0, 0, sc.width, sc.height);
-          // Undo the accidental start snapshot if erasing
-          if (stateRef.current.tool === 'eraser') handleUndo();
+          if (stateRef.current.tool === 'eraser' || stateRef.current.tool === 'smudge') handleUndo();
         }
         const pts = Array.from(touchesRef.current.values()) as Array<{ x: number; y: number }>;
         pinchStateRef.current = {
@@ -905,7 +1342,6 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
         };
         return;
       }
-      // Palm rejection: if stylus-only mode is on, single touch pans instead of drawing
       if (stateRef.current.appSettings.stylusOnlyMode) {
         isPanningRef.current = true;
         panLastRef.current = { x: sx, y: sy };
@@ -924,6 +1360,80 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
 
     const ptCanvas = screenToCanvas(e.clientX, e.clientY);
 
+    // Interactive Perspective Guide VP dragging (legacy + advanced 1/2/3-point)
+    if (guideConfigRef.current.visible && guideConfigRef.current.type === 'perspective') {
+      const gc = guideConfigRef.current;
+      const hitR = Math.max(20, 24 / viewRef.current.zoom);
+      if (Math.hypot(ptCanvas.x - gc.vp1X, ptCanvas.y - gc.horizonY) < hitR) {
+        perspDragRef.current = 'vp1';
+        activePointerIdRef.current = e.pointerId;
+        return;
+      }
+      if ((gc.perspectiveMode === '2-point' || gc.perspectiveMode === '3-point') && Math.hypot(ptCanvas.x - gc.vp2X, ptCanvas.y - gc.horizonY) < hitR) {
+        perspDragRef.current = 'vp2';
+        activePointerIdRef.current = e.pointerId;
+        return;
+      }
+      if (gc.perspectiveMode === '3-point' && Math.hypot(ptCanvas.x - gc.vp3X, ptCanvas.y - gc.vp3Y) < hitR) {
+        perspDragRef.current = 'vp3';
+        activePointerIdRef.current = e.pointerId;
+        return;
+      }
+    }
+    if (stateRef.current.perspective.mode !== 'off') {
+      const pg = stateRef.current.perspective;
+      const hitR = Math.max(18, 22 / viewRef.current.zoom);
+      if (Math.hypot(ptCanvas.x - pg.vp1X, ptCanvas.y - pg.horizonY) < hitR) {
+        perspDragRef.current = 'vp1';
+        activePointerIdRef.current = e.pointerId;
+        return;
+      }
+      if (pg.mode === '2-point' && Math.hypot(ptCanvas.x - pg.vp2X, ptCanvas.y - pg.horizonY) < hitR) {
+        perspDragRef.current = 'vp2';
+        activePointerIdRef.current = e.pointerId;
+        return;
+      }
+    }
+
+    // Interactive Transform handle dragging
+    if (stateRef.current.tool === 'transform' && transformRef.current?.active) {
+      const tf = transformRef.current;
+      const dx = ptCanvas.x - tf.cx;
+      const dy = ptCanvas.y - tf.cy;
+      const cos = Math.cos(-tf.rotation);
+      const sin = Math.sin(-tf.rotation);
+      const lx = dx * cos - dy * sin;
+      const ly = dx * sin + dy * cos;
+      const hw = (tf.origW * tf.scaleX) / 2;
+      const hh = (tf.origH * tf.scaleY) / 2;
+      const hitR = Math.max(18, 24 / viewRef.current.zoom);
+      const rotDist = hh + Math.max(24, 34 / viewRef.current.zoom);
+
+      let mode: 'move' | 'scale' | 'rotate' = 'move';
+      if (Math.hypot(lx, ly + rotDist) < hitR) {
+        mode = 'rotate';
+      } else if (
+        Math.hypot(Math.abs(lx) - hw, Math.abs(ly) - hh) < hitR
+      ) {
+        mode = 'scale';
+      }
+
+      transformDragRef.current = {
+        mode,
+        startX: ptCanvas.x,
+        startY: ptCanvas.y,
+        origCx: tf.cx,
+        origCy: tf.cy,
+        origScaleX: tf.scaleX,
+        origScaleY: tf.scaleY,
+        origRotation: tf.rotation,
+        startDist: Math.max(10, Math.hypot(dx, dy)),
+        startAngle: Math.atan2(dy, dx),
+      };
+      activePointerIdRef.current = e.pointerId;
+      return;
+    }
+
     // Interactive Ruler handle drag / body move
     if (stateRef.current.ruler.enabled) {
       const rl = stateRef.current.ruler;
@@ -936,29 +1446,26 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
       const half = rl.length / 2;
       const handleRadius = Math.max(18, 26 / viewRef.current.zoom);
       if (Math.abs(Math.abs(lx) - half) < handleRadius && Math.abs(ly) < handleRadius) {
-        rulerDragRef.current = {
-          mode: 'rotate',
-          startX: ptCanvas.x,
-          startY: ptCanvas.y,
-          origX: rl.x,
-          origY: rl.y,
-          origAngle: rl.angle,
-        };
+        rulerDragRef.current = { mode: 'rotate', startX: ptCanvas.x, startY: ptCanvas.y, origX: rl.x, origY: rl.y, origAngle: rl.angle };
         activePointerIdRef.current = e.pointerId;
         return;
       }
       if (Math.abs(lx) < half - handleRadius && Math.abs(ly) < Math.max(16, 20 / viewRef.current.zoom)) {
-        rulerDragRef.current = {
-          mode: 'move',
-          startX: ptCanvas.x,
-          startY: ptCanvas.y,
-          origX: rl.x,
-          origY: rl.y,
-          origAngle: rl.angle,
-        };
+        rulerDragRef.current = { mode: 'move', startX: ptCanvas.x, startY: ptCanvas.y, origX: rl.x, origY: rl.y, origAngle: rl.angle };
         activePointerIdRef.current = e.pointerId;
         return;
       }
+    }
+
+    // Selection Tools (Rect / Lasso)
+    if (stateRef.current.tool === 'select-rect' || stateRef.current.tool === 'select-lasso') {
+      activePointerIdRef.current = e.pointerId;
+      isDrawingRef.current = true;
+      setSelection({
+        type: stateRef.current.tool === 'select-rect' ? 'rect' : 'lasso',
+        points: [ptCanvas, ptCanvas],
+      });
+      return;
     }
 
     // Eyedropper
@@ -969,8 +1476,49 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
     }
 
     const activeLayer = docRef.current.layers.find((l) => l.id === docRef.current.activeLayerId);
-    const activeLayerCanvas = activeLayer ? layerCanvasesRef.current.get(activeLayer.id) : null;
-    if (!activeLayer || !activeLayerCanvas) return;
+    if (!activeLayer || activeLayer.type === 'group') {
+      setStatusNote('Select a raster layer to draw');
+      return;
+    }
+    const activeLayerCanvas = layerCanvasesRef.current.get(activeLayer.id);
+    if (!activeLayerCanvas) return;
+
+    // ColorDrop Flood Fill Mode
+    if (colorDropActive) {
+      pushUndoSnapshot(activeLayer.id);
+      const sampleCanvas = colorDropSettings.useReferenceLayer
+        ? renderComposite({ width: docRef.current.width, height: docRef.current.height, includePaper: false })
+        : activeLayerCanvas;
+      const filled = applyColorDropFill(
+        activeLayerCanvas,
+        sampleCanvas,
+        ptCanvas.x,
+        ptCanvas.y,
+        docRef.current.foregroundColor,
+        colorDropSettings,
+        selectionRef.current
+      );
+      if (filled > 0) {
+        if (timelapseSettings.recording) {
+          timelapseOpsRef.current.push({
+            kind: 'fill',
+            time: Date.now(),
+            layerId: activeLayer.id,
+            color: docRef.current.foregroundColor,
+            x: ptCanvas.x,
+            y: ptCanvas.y,
+            threshold: colorDropSettings.threshold,
+            contiguous: colorDropSettings.contiguous,
+          });
+          setTimelapseCount(timelapseOpsRef.current.length);
+        }
+        refreshLayerThumbnail(activeLayer.id);
+        markDirty();
+        scheduleRender();
+        setStatusNote(`Filled region (${colorDropSettings.threshold}% threshold)`);
+      }
+      return;
+    }
 
     // Move Layer tool
     if (stateRef.current.tool === 'move') {
@@ -996,7 +1544,7 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
       return;
     }
 
-    // Brush / Eraser
+    // Brush / Eraser / Smudge
     if (e.button !== 0 && e.pointerType === 'mouse') return;
 
     activePointerIdRef.current = e.pointerId;
@@ -1032,28 +1580,48 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
       pointerType: e.pointerType,
     };
     lastRawPointRef.current = startPoint;
+    assistStartRef.current = { x: startPoint.x, y: startPoint.y };
+    strokePointsBufferRef.current = [startPoint];
+    if (quickShapeTimerRef.current != null) {
+      window.clearTimeout(quickShapeTimerRef.current);
+      quickShapeTimerRef.current = null;
+    }
 
     const { activeBrush: ab, activeSettings: bs, symmetry: sym } = stateRef.current;
     pushUndoSnapshot(activeLayer.id);
 
-    const session = createGraphiteSession(
+    const editingMask = Boolean(activeLayer.hasMask && activeLayer.editingMask);
+    const maskCanvas = editingMask ? layerMasksRef.current.get(activeLayer.id) : undefined;
+    const directCanvas = editingMask && maskCanvas ? maskCanvas : activeLayerCanvas;
+
+    const needsReadCanvas = ab.engine === 'oil' || ab.engine === 'blending';
+    const session = createBrushSession(
       ab,
       bs,
-      docRef.current.foregroundColor,
+      editingMask ? (ab.engine === 'eraser' ? '#000000' : '#FFFFFF') : docRef.current.foregroundColor,
       docRef.current.paper,
       sym,
       docRef.current.width,
       docRef.current.height,
-      Date.now()
+      Date.now(),
+      needsReadCanvas ? activeLayerCanvas : undefined
     );
     activeSessionRef.current = session;
 
-    if (ab.engine === 'eraser') {
-      const ctx = activeLayerCanvas.getContext('2d');
+    const applySelClip = (c: CanvasRenderingContext2D) => {
+      if (selectionRef.current) {
+        traceSelectionPath(c, selectionRef.current);
+        c.clip();
+      }
+    };
+
+    if (ab.engine === 'eraser' || ab.engine === 'blending' || editingMask) {
+      const ctx = directCanvas.getContext('2d');
       if (ctx) {
         ctx.save();
-        ctx.globalCompositeOperation = 'destination-out';
-        beginGraphiteStroke(ctx, session, startPoint);
+        applySelClip(ctx);
+        if (ab.engine === 'eraser') ctx.globalCompositeOperation = 'destination-out';
+        beginBrushStroke(ctx, session, startPoint);
         ctx.restore();
       }
     } else {
@@ -1061,12 +1629,21 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
       const sCtx = sc?.getContext('2d');
       if (sc && sCtx) {
         sCtx.clearRect(0, 0, sc.width, sc.height);
-        beginGraphiteStroke(sCtx, session, startPoint);
+        sCtx.save();
+        applySelClip(sCtx);
+        beginBrushStroke(sCtx, session, startPoint);
+        sCtx.restore();
       }
       pushRecentColor(docRef.current.foregroundColor);
     }
 
-    const pLabel = e.pointerType === 'pen' ? `Pen · ${Math.round(pressure * 100)}%` : e.pointerType === 'touch' ? 'Touch' : 'Drawing';
+    const pLabel = editingMask
+      ? 'Editing Mask'
+      : e.pointerType === 'pen'
+        ? `Pen · ${Math.round(pressure * 100)}%`
+        : e.pointerType === 'touch'
+          ? 'Touch'
+          : ab.name;
     setStatusNote(pLabel);
     scheduleRender();
   };
@@ -1113,25 +1690,81 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
       return;
     }
 
+    // Perspective guide dragging (legacy + 3-point)
+    if (perspDragRef.current && activePointerIdRef.current === e.pointerId) {
+      const pt = screenToCanvas(e.clientX, e.clientY);
+      const which = perspDragRef.current;
+      if (guideConfigRef.current.visible && guideConfigRef.current.type === 'perspective') {
+        setGuideConfig((prev) => ({
+          ...prev,
+          horizonY: which === 'vp3' ? prev.horizonY : pt.y,
+          vp1X: which === 'vp1' ? pt.x : prev.vp1X,
+          vp2X: which === 'vp2' ? pt.x : prev.vp2X,
+          vp3X: which === 'vp3' ? pt.x : prev.vp3X,
+          vp3Y: which === 'vp3' ? pt.y : prev.vp3Y,
+        }));
+      } else {
+        setPerspective((prev) => ({
+          ...prev,
+          horizonY: pt.y,
+          vp1X: which === 'vp1' ? pt.x : prev.vp1X,
+          vp2X: which === 'vp2' ? pt.x : prev.vp2X,
+        }));
+      }
+      return;
+    }
+
+    // Transform handle dragging
+    if (transformDragRef.current && transformRef.current && activePointerIdRef.current === e.pointerId) {
+      const pt = screenToCanvas(e.clientX, e.clientY);
+      const td = transformDragRef.current;
+      const tf = transformRef.current;
+      if (td.mode === 'move') {
+        tf.cx = td.origCx + (pt.x - td.startX);
+        tf.cy = td.origCy + (pt.y - td.startY);
+      } else if (td.mode === 'scale') {
+        const curDist = Math.max(10, Math.hypot(pt.x - tf.cx, pt.y - tf.cy));
+        const ratio = Math.max(0.1, Math.min(8, curDist / td.startDist));
+        tf.scaleX = td.origScaleX * ratio;
+        tf.scaleY = td.origScaleY * ratio;
+      } else if (td.mode === 'rotate') {
+        const ang = Math.atan2(pt.y - tf.cy, pt.x - tf.cx);
+        tf.rotation = td.origRotation + (ang - td.startAngle);
+      }
+      redrawTransformPreview(tf, docRef.current.activeLayerId);
+      return;
+    }
+
     // Ruler dragging
     if (rulerDragRef.current && activePointerIdRef.current === e.pointerId) {
       const pt = screenToCanvas(e.clientX, e.clientY);
       const rd = rulerDragRef.current;
       if (rd.mode === 'move') {
-        setRuler((prev) => ({
-          ...prev,
-          x: rd.origX + (pt.x - rd.startX),
-          y: rd.origY + (pt.y - rd.startY),
-        }));
+        setRuler((prev) => ({ ...prev, x: rd.origX + (pt.x - rd.startX), y: rd.origY + (pt.y - rd.startY) }));
       } else {
-        const angle = Math.atan2(pt.y - rd.origY, pt.x - rd.origX);
-        setRuler((prev) => ({ ...prev, angle }));
+        setRuler((prev) => ({ ...prev, angle: Math.atan2(pt.y - rd.origY, pt.x - rd.origX) }));
       }
       return;
     }
 
     if (!isDrawingRef.current || activePointerIdRef.current !== e.pointerId) {
       if (stateRef.current.appSettings.showCursorOutline) scheduleRender();
+      return;
+    }
+
+    // Selection dragging
+    if (stateRef.current.tool === 'select-rect' && selectionRef.current) {
+      const pt = screenToCanvas(e.clientX, e.clientY);
+      setSelection({ type: 'rect', points: [selectionRef.current.points[0], pt] });
+      return;
+    }
+    if (stateRef.current.tool === 'select-lasso' && selectionRef.current) {
+      const pt = screenToCanvas(e.clientX, e.clientY);
+      const pts = selectionRef.current.points;
+      const last = pts[pts.length - 1];
+      if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 4) {
+        setSelection({ type: 'lasso', points: [...pts, pt] });
+      }
       return;
     }
 
@@ -1160,6 +1793,11 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
       if (sc && sCtx) {
         const pt = screenToCanvas(e.clientX, e.clientY);
         sCtx.clearRect(0, 0, sc.width, sc.height);
+        sCtx.save();
+        if (selectionRef.current) {
+          traceSelectionPath(sCtx, selectionRef.current);
+          sCtx.clip();
+        }
         drawShapeWithGraphite(
           sCtx,
           stateRef.current.tool,
@@ -1168,12 +1806,13 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
           pt.x,
           pt.y
         );
+        sCtx.restore();
         scheduleRender();
       }
       return;
     }
 
-    // Graphite / Eraser stroke with coalesced events for gap-free fast strokes!
+    // Active stroke across any of the 13 brush engines with coalesced events
     const session = activeSessionRef.current;
     if (!session) return;
 
@@ -1183,29 +1822,35 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
         ? nativeEvent.getCoalescedEvents()
         : [nativeEvent];
 
-    const isEraser = session.isEraser;
-    const targetCanvas = isEraser
-      ? layerCanvasesRef.current.get(docRef.current.activeLayerId)
-      : strokeCanvasRef.current;
+    const activeLayer = docRef.current.layers.find((l) => l.id === docRef.current.activeLayerId);
+    const editingMask = Boolean(activeLayer?.hasMask && activeLayer?.editingMask);
+    const isEraser = stateRef.current.activeBrush.engine === 'eraser';
+    const isDirect = isEraser || stateRef.current.activeBrush.engine === 'blending' || editingMask;
+
+    const targetCanvas = editingMask
+      ? layerMasksRef.current.get(docRef.current.activeLayerId)
+      : isDirect
+        ? layerCanvasesRef.current.get(docRef.current.activeLayerId)
+        : strokeCanvasRef.current;
     const ctx = targetCanvas?.getContext('2d');
     if (!ctx) return;
 
-    if (isEraser) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'destination-out';
+    ctx.save();
+    if (selectionRef.current) {
+      traceSelectionPath(ctx, selectionRef.current);
+      ctx.clip();
     }
+    if (isEraser) ctx.globalCompositeOperation = 'destination-out';
 
     for (const ev of events) {
       const ptRaw = screenToCanvas(ev.clientX, ev.clientY);
+      const assisted =
+        guideConfigRef.current.drawingAssist && assistStartRef.current
+          ? snapPointWithDrawingAssist(assistStartRef.current, ptRaw, guideConfigRef.current)
+          : ptRaw;
       const snapped = stateRef.current.ruler.enabled
-        ? snapToRuler(
-            ptRaw.x,
-            ptRaw.y,
-            stateRef.current.ruler.x,
-            stateRef.current.ruler.y,
-            stateRef.current.ruler.angle
-          )
-        : ptRaw;
+        ? snapToRuler(assisted.x, assisted.y, stateRef.current.ruler.x, stateRef.current.ruler.y, stateRef.current.ruler.angle)
+        : assisted;
       const pressure = resolvePressure(
         ev.pressure,
         ev.pointerType,
@@ -1225,13 +1870,27 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
         pointerType: ev.pointerType,
       };
       const stabilized = lastRawPointRef.current
-        ? stabilizePoint(lastRawPointRef.current, nextRaw, session.settings.stabilization)
+        ? stabilizePoint(lastRawPointRef.current, nextRaw, session.data.settings.stabilization)
         : nextRaw;
       lastRawPointRef.current = stabilized;
-      continueGraphiteStroke(ctx, session, stabilized);
+      strokePointsBufferRef.current.push(stabilized);
+      continueBrushStroke(ctx, session, stabilized);
     }
 
-    if (isEraser) ctx.restore();
+    // QuickShape hold-to-recognize gesture (triggers when artist pauses at end of stroke)
+    if (quickShapeEnabled && stateRef.current.tool === 'brush') {
+      if (quickShapeTimerRef.current != null) window.clearTimeout(quickShapeTimerRef.current);
+      quickShapeTimerRef.current = window.setTimeout(() => {
+        const recognized = recognizeQuickShape(strokePointsBufferRef.current, 0.52);
+        if (recognized) {
+          setPendingQuickShape(recognized);
+          setStatusNote(`QuickShape: ${recognized.label}`);
+          scheduleRender();
+        }
+      }, 520);
+    }
+
+    ctx.restore();
     scheduleRender();
   };
 
@@ -1247,6 +1906,18 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
       return;
     }
 
+    if (perspDragRef.current && activePointerIdRef.current === e.pointerId) {
+      perspDragRef.current = null;
+      activePointerIdRef.current = null;
+      return;
+    }
+
+    if (transformDragRef.current && activePointerIdRef.current === e.pointerId) {
+      transformDragRef.current = null;
+      activePointerIdRef.current = null;
+      return;
+    }
+
     if (rulerDragRef.current && activePointerIdRef.current === e.pointerId) {
       rulerDragRef.current = null;
       activePointerIdRef.current = null;
@@ -1255,13 +1926,47 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
 
     if (!isDrawingRef.current || activePointerIdRef.current !== e.pointerId) return;
 
+    // Finish selection without modifying canvas
+    if (stateRef.current.tool === 'select-rect' || stateRef.current.tool === 'select-lasso') {
+      isDrawingRef.current = false;
+      activePointerIdRef.current = null;
+      if (selectionRef.current && !getSelectionBounds(selectionRef.current)) {
+        setSelection(null);
+      } else {
+        setStatusNote('Selection active');
+      }
+      scheduleRender();
+      return;
+    }
+
     const activeLayer = docRef.current.layers.find((l) => l.id === docRef.current.activeLayerId);
     const activeLayerCanvas = activeLayer ? layerCanvasesRef.current.get(activeLayer.id) : null;
     const sc = strokeCanvasRef.current;
 
+    if (activeSessionRef.current) {
+      const editingMask = Boolean(activeLayer?.hasMask && activeLayer?.editingMask);
+      const isDirect =
+        stateRef.current.activeBrush.engine === 'eraser' ||
+        stateRef.current.activeBrush.engine === 'blending' ||
+        editingMask;
+      const target = editingMask
+        ? layerMasksRef.current.get(docRef.current.activeLayerId)
+        : isDirect
+          ? activeLayerCanvas
+          : sc;
+      const tCtx = target?.getContext('2d');
+      if (tCtx) endBrushStroke(tCtx, activeSessionRef.current);
+    }
+
     if (activeLayer && activeLayerCanvas && sc) {
-      // Commit buffered stroke / shape onto layer canvas (honoring Alpha Lock!)
-      if (stateRef.current.tool !== 'eraser' && stateRef.current.tool !== 'move') {
+      const editingMask = Boolean(activeLayer.hasMask && activeLayer.editingMask);
+      const isDirect =
+        stateRef.current.tool === 'eraser' ||
+        stateRef.current.tool === 'smudge' ||
+        stateRef.current.tool === 'move' ||
+        stateRef.current.activeBrush.engine === 'blending' ||
+        editingMask;
+      if (!isDirect) {
         const lCtx = activeLayerCanvas.getContext('2d');
         if (lCtx) {
           lCtx.save();
@@ -1277,9 +1982,35 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
       markDirty();
     }
 
+    if (quickShapeTimerRef.current != null) {
+      window.clearTimeout(quickShapeTimerRef.current);
+      quickShapeTimerRef.current = null;
+    }
+
+    // Record compact Time-lapse operation (zero raster copy overhead)
+    if (timelapseSettings.recording && activeLayer && strokePointsBufferRef.current.length > 0) {
+      const rawPts = strokePointsBufferRef.current;
+      const stride = Math.max(1, Math.ceil(rawPts.length / 48));
+      const sampled = rawPts
+        .filter((_, idx) => idx % stride === 0 || idx === rawPts.length - 1)
+        .map((p) => ({ x: Math.round(p.x), y: Math.round(p.y), p: Number(p.pressure.toFixed(2)) }));
+      timelapseOpsRef.current.push({
+        kind: 'stroke',
+        time: Date.now(),
+        layerId: activeLayer.id,
+        color: docRef.current.foregroundColor,
+        size: stateRef.current.activeSettings.size,
+        opacity: stateRef.current.activeSettings.opacity,
+        isEraser: stateRef.current.activeBrush.engine === 'eraser',
+        points: sampled,
+      });
+      setTimelapseCount(timelapseOpsRef.current.length);
+    }
+
     isDrawingRef.current = false;
     activeSessionRef.current = null;
     lastRawPointRef.current = null;
+    assistStartRef.current = null;
     moveLayerOriginRef.current = null;
     shapeStartRef.current = null;
     activePointerIdRef.current = null;
@@ -1334,11 +2065,18 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
       } else if (e.key === '[') {
         updateActiveBrushSetting('size', Math.max(1, Math.round(activeSettings.size - Math.max(1, activeSettings.size * 0.15))));
       } else if (e.key === ']') {
-        updateActiveBrushSetting('size', Math.min(200, Math.round(activeSettings.size + Math.max(1, activeSettings.size * 0.15))));
+        updateActiveBrushSetting('size', Math.min(1000, Math.round(activeSettings.size + Math.max(1, activeSettings.size * 0.15))));
+      } else if (e.key.toLowerCase() === 'q') {
+        e.preventDefault();
+        setQuickMenuOpen((v) => !v);
       } else if (e.key === 'Tab') {
         e.preventDefault();
         setLeftOpen((v) => !v);
-        setRightOpen((v) => !v);
+        setWsLayout((prev) => ({
+          ...prev,
+          leftDockCollapsed: !prev.leftDockCollapsed,
+          rightDockCollapsed: !prev.rightDockCollapsed,
+        }));
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -1457,11 +2195,73 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
     scheduleRender();
   };
 
+  const addGroup = () => {
+    pushUndoSnapshot();
+    const id = `group_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    setDoc((prev) => ({
+      ...prev,
+      layers: [
+        ...prev.layers,
+        {
+          id,
+          name: `Group ${prev.layers.filter((l) => l.type === 'group').length + 1}`,
+          type: 'group',
+          isExpanded: true,
+          visible: true,
+          opacity: 1,
+          blendMode: 'normal',
+          alphaLock: false,
+          locked: false,
+        },
+      ],
+      activeLayerId: id,
+    }));
+    markDirty();
+  };
+
+  const toggleLayerMask = (id: string) => {
+    const layer = doc.layers.find((l) => l.id === id);
+    if (!layer || layer.type === 'group') return;
+    pushUndoSnapshot(id);
+    if (layer.hasMask) {
+      layerMasksRef.current.delete(id);
+      setDoc((prev) => ({
+        ...prev,
+        layers: prev.layers.map((l) =>
+          l.id === id ? { ...l, hasMask: false, maskEnabled: false, editingMask: false, maskDataUrl: undefined } : l
+        ),
+      }));
+    } else {
+      const mc = makeBlankCanvas(doc.width, doc.height);
+      const mCtx = mc.getContext('2d');
+      if (mCtx) {
+        mCtx.fillStyle = '#FFFFFF';
+        mCtx.fillRect(0, 0, mc.width, mc.height);
+      }
+      layerMasksRef.current.set(id, mc);
+      setDoc((prev) => ({
+        ...prev,
+        layers: prev.layers.map((l) =>
+          l.id === id ? { ...l, hasMask: true, maskEnabled: true, editingMask: true } : l
+        ),
+      }));
+    }
+    markDirty();
+    scheduleRender();
+  };
+
   const cycleSymmetry = () => {
     const order: SymmetryMode[] = ['off', 'vertical', 'horizontal', 'quad'];
     const next = order[(order.indexOf(symmetry) + 1) % order.length];
     setSymmetry(next);
     setStatusNote(next === 'off' ? 'Symmetry off' : `Symmetry: ${next}`);
+  };
+
+  const cyclePerspective = () => {
+    const order: PerspectiveMode[] = ['off', '1-point', '2-point'];
+    const next = order[(order.indexOf(perspective.mode) + 1) % order.length];
+    setPerspective((prev) => ({ ...prev, mode: next }));
+    setStatusNote(next === 'off' ? 'Perspective off' : `Perspective: ${next}`);
   };
 
   const zoomBy = (factor: number) => {
@@ -1488,8 +2288,992 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
     setStatusNote(`Saved "${name}"`);
   };
 
-  const graphiteBrushes = allBrushes.filter((b) => b.engine !== 'eraser');
+  const filteredBrushes = allBrushes.filter((b) =>
+    brushCategoryFilter === 'all' ? b.engine !== 'eraser' : b.category === brushCategoryFilter
+  );
   const eraserBrushes = allBrushes.filter((b) => b.engine === 'eraser');
+
+  // Hydrate workspace layout from IndexedDB once on mount
+  useEffect(() => {
+    let active = true;
+    loadWorkspaceLayoutAsync().then((loaded) => {
+      if (active && loaded) {
+        setWsLayout(loaded);
+      }
+      wsHydratedRef.current = true;
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Persist workspace layout cleanly whenever updated
+  useEffect(() => {
+    if (!wsHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      void saveWorkspaceLayout(wsLayout);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [wsLayout]);
+
+  // Refresh navigator thumbnail when navigator panel is visible or document changes
+  const navigatorVisible =
+    wsLayout.panels.navigator.visible &&
+    (wsLayout.panels.navigator.zone === 'floating' ||
+      (wsLayout.panels.navigator.zone === 'left' && !wsLayout.leftDockCollapsed) ||
+      (wsLayout.panels.navigator.zone === 'right' && !wsLayout.rightDockCollapsed));
+
+  const overviewVisible = navigatorVisible || showRefCompanion;
+
+  useEffect(() => {
+    if (!overviewVisible) return;
+    const timer = window.setTimeout(() => {
+      const thumb = renderComposite({ width: 240, height: Math.max(80, Math.round(240 * (doc.height / doc.width))), includePaper: !doc.paper.transparent });
+      setNavThumbUrl(thumb.toDataURL('image/png'));
+    }, 240);
+    return () => window.clearTimeout(timer);
+  }, [overviewVisible, doc, saveState, undoCount, redoCount, renderComposite]);
+
+  const allWorkspacePresets = [...BUILT_IN_WORKSPACE_PRESETS, ...customPresets];
+  const activePresetName =
+    allWorkspacePresets.find((p) => p.id === activePresetId)?.name ?? 'Custom Workspace';
+
+  const focusPanel = useCallback((id: PanelId) => {
+    setWsLayout((prev) => {
+      const target = prev.panels[id];
+      if (!target) return prev;
+      const nextZ = ++nextZIndexRef.current;
+      const nextPanels = {
+        ...prev.panels,
+        [id]: { ...target, visible: true, collapsed: false, zIndex: nextZ },
+      };
+      const nextTabs = { ...prev.activeTabByGroup };
+      if (target.zone !== 'floating') {
+        nextTabs[target.groupId] = id;
+      }
+      return {
+        ...prev,
+        leftDockCollapsed: target.zone === 'left' ? false : prev.leftDockCollapsed,
+        rightDockCollapsed: target.zone === 'right' ? false : prev.rightDockCollapsed,
+        activeTabByGroup: nextTabs,
+        panels: nextPanels,
+      };
+    });
+  }, []);
+
+  const togglePanelFromSubheader = useCallback((id: PanelId) => {
+    setWsLayout((prev) => {
+      const target = prev.panels[id];
+      if (!target) return prev;
+      const isDockOpen =
+        target.zone === 'floating' ||
+        (target.zone === 'left' && !prev.leftDockCollapsed) ||
+        (target.zone === 'right' && !prev.rightDockCollapsed);
+      const isCurrentTab =
+        target.zone === 'floating' || prev.activeTabByGroup[target.groupId] === id;
+
+      if (target.visible && isDockOpen && isCurrentTab) {
+        if (target.zone === 'floating') {
+          return {
+            ...prev,
+            panels: { ...prev.panels, [id]: { ...target, visible: false } },
+          };
+        }
+        return {
+          ...prev,
+          leftDockCollapsed: target.zone === 'left' ? true : prev.leftDockCollapsed,
+          rightDockCollapsed: target.zone === 'right' ? true : prev.rightDockCollapsed,
+        };
+      }
+
+      const nextZ = ++nextZIndexRef.current;
+      const nextTabs = { ...prev.activeTabByGroup };
+      if (target.zone !== 'floating') {
+        nextTabs[target.groupId] = id;
+      }
+      return {
+        ...prev,
+        leftDockCollapsed: target.zone === 'left' ? false : prev.leftDockCollapsed,
+        rightDockCollapsed: target.zone === 'right' ? false : prev.rightDockCollapsed,
+        activeTabByGroup: nextTabs,
+        panels: {
+          ...prev.panels,
+          [id]: { ...target, visible: true, collapsed: false, zIndex: nextZ },
+        },
+      };
+    });
+  }, []);
+
+  const movePanelToZone = useCallback((id: PanelId, zone: DockZone, dropX?: number, dropY?: number) => {
+    setWsLayout((prev) => {
+      const target = prev.panels[id];
+      if (!target) return prev;
+      const nextZ = ++nextZIndexRef.current;
+      const nextGroupId =
+        zone === 'left' ? 'main_left' : zone === 'right' ? 'main_right' : `flt_${id}`;
+      const nextX =
+        zone === 'floating'
+          ? Math.max(16, Math.min(window.innerWidth - 320, Math.round((dropX ?? 160) - 140)))
+          : target.x;
+      const nextY =
+        zone === 'floating'
+          ? Math.max(64, Math.min(window.innerHeight - 240, Math.round((dropY ?? 140) - 20)))
+          : target.y;
+
+      const updated: WorkspaceLayout = {
+        ...prev,
+        leftDockCollapsed: zone === 'left' ? false : prev.leftDockCollapsed,
+        rightDockCollapsed: zone === 'right' ? false : prev.rightDockCollapsed,
+        activeTabByGroup:
+          zone === 'floating'
+            ? prev.activeTabByGroup
+            : { ...prev.activeTabByGroup, [nextGroupId]: id },
+        panels: {
+          ...prev.panels,
+          [id]: {
+            ...target,
+            visible: true,
+            collapsed: false,
+            zone,
+            groupId: nextGroupId,
+            x: nextX,
+            y: nextY,
+            zIndex: nextZ,
+          },
+        },
+      };
+      return updated;
+    });
+  }, []);
+
+  const { drag: activePanelDrag, startDrag: startPanelDrag } = usePanelDragController(
+    (panelId, zone, dropX, dropY) => {
+      movePanelToZone(panelId, zone, dropX, dropY);
+    }
+  );
+
+  const handleReorderSubheader = useCallback((fromIndex: number, toIndex: number) => {
+    setWsLayout((prev) => {
+      const next = [...prev.subheaderItems];
+      const [moved] = next.splice(fromIndex, 1);
+      if (!moved) return prev;
+      next.splice(toIndex, 0, moved);
+      return { ...prev, subheaderItems: next };
+    });
+  }, []);
+
+  const handleSaveWorkspacePreset = useCallback(
+    (name: string) => {
+      const preset: WorkspacePreset = {
+        id: `ws_${Date.now()}`,
+        name,
+        description: `Custom layout with ${wsLayout.subheaderItems.length} pinned subheader panels.`,
+        isBuiltIn: false,
+        updatedAt: Date.now(),
+        layout: cloneLayout(wsLayout),
+      };
+      const next = [...customPresets, preset];
+      setCustomPresets(next);
+      setActivePresetId(preset.id);
+      saveActivePresetId(preset.id);
+      void saveCustomWorkspacePresets(next);
+      setStatusNote(`Saved workspace "${name}"`);
+    },
+    [wsLayout, customPresets]
+  );
+
+  const handleApplyWorkspacePreset = useCallback((preset: WorkspacePreset) => {
+    setWsLayout(cloneLayout(preset.layout));
+    setActivePresetId(preset.id);
+    saveActivePresetId(preset.id);
+    setStatusNote(`Loaded "${preset.name}"`);
+  }, []);
+
+  const handleDeleteWorkspacePreset = useCallback(
+    (id: string) => {
+      const next = customPresets.filter((p) => p.id !== id);
+      setCustomPresets(next);
+      void saveCustomWorkspacePresets(next);
+      if (activePresetId === id) {
+        setActivePresetId('preset-default');
+        saveActivePresetId('preset-default');
+      }
+    },
+    [customPresets, activePresetId]
+  );
+
+  const handleResetWorkspace = useCallback(() => {
+    const def = createDefaultLayout();
+    setWsLayout(def);
+    setLeftOpen(true);
+    setActivePresetId('preset-default');
+    saveActivePresetId('preset-default');
+    void saveWorkspaceLayout(def);
+    setStatusNote('Default mode restored');
+  }, []);
+
+  const handleSetZoom = useCallback(
+    (nextZoom: number) => {
+      const clamped = Math.max(0.15, Math.min(8, nextZoom));
+      viewRef.current.zoom = clamped;
+      setZoomPct(Math.round(clamped * 100));
+      scheduleRender();
+    },
+    [scheduleRender]
+  );
+
+  const handleSaveNamedBrushPreset = useCallback(
+    (name: string) => {
+      const copy: BrushDefinition = {
+        ...activeBrush,
+        id: `custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        isCustom: true,
+        defaultSettings: { ...activeSettings },
+      };
+      onSaveCustomBrush(copy);
+      setActiveBrushId(copy.id);
+      setBrushSettingsMap((prev) => ({ ...prev, [copy.id]: { ...activeSettings } }));
+      setStatusNote(`Saved "${name}"`);
+    },
+    [activeBrush, activeSettings, onSaveCustomBrush]
+  );
+
+  const renderPanelContent = (panelId: PanelId): React.ReactNode => {
+    switch (panelId) {
+      case 'brushes':
+        return (
+          <div className="p-3.5 space-y-4">
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setBrushCategoryFilter('all')}
+                className={`px-2.5 py-1.5 min-h-[34px] rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors ${
+                  brushCategoryFilter === 'all'
+                    ? 'bg-[#2B2825] text-[#FAF8F4] border-[#2B2825]'
+                    : 'bg-[#FFFFFF] text-[#5F5A52] border-[#DCD6CA] hover:bg-[#EFECE5]'
+                }`}
+              >
+                All
+              </button>
+              {BRUSH_CATEGORIES.filter((c) => c.id !== 'eraser').map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setBrushCategoryFilter(cat.id)}
+                  className={`px-2.5 py-1.5 min-h-[34px] rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors ${
+                    brushCategoryFilter === cat.id
+                      ? 'bg-[#2B2825] text-[#FAF8F4] border-[#2B2825]'
+                      : 'bg-[#FFFFFF] text-[#5F5A52] border-[#DCD6CA] hover:bg-[#EFECE5]'
+                  }`}
+                >
+                  {cat.shortName}
+                </button>
+              ))}
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-[#5F5A52]">
+                {brushCategoryFilter === 'all'
+                  ? `All Brushes (${filteredBrushes.length})`
+                  : `${BRUSH_CATEGORIES.find((c) => c.id === brushCategoryFilter)?.name ?? 'Brushes'} (${filteredBrushes.length})`}
+              </div>
+              <div className="space-y-2">
+                {filteredBrushes.map((brush) => {
+                  const isBlend = brush.engine === 'blending';
+                  const selected = isBlend
+                    ? tool === 'smudge' && activeBlenderId === brush.id
+                    : tool !== 'eraser' && tool !== 'smudge' && activeBrushId === brush.id;
+                  const isFav = favouriteBrushIds.includes(brush.id);
+                  return (
+                    <div
+                      key={brush.id}
+                      onClick={() => {
+                        if (isBlend) {
+                          setActiveBlenderId(brush.id);
+                          setTool('smudge');
+                        } else {
+                          setActiveBrushId(brush.id);
+                          setTool('brush');
+                        }
+                      }}
+                      className={`card-shine-sm rounded-xl border p-3 space-y-2 cursor-pointer ${
+                        selected
+                          ? 'border-[#8C6F4D] bg-[#EFE9DD]'
+                          : 'border-[#E0DAD0] bg-[#FFFFFF] hover:border-[#BDB19E]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-[#1B1917] truncate">
+                            {brush.name}
+                          </div>
+                          <div className="text-[10px] text-[#7B746A] capitalize">
+                            {brush.category.replace('-', ' ')}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleFavouriteBrush(brush.id);
+                          }}
+                          className={`min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg hover:bg-[#E7E2D8] cursor-pointer ${
+                            isFav ? 'text-[#8C6F4D]' : 'text-[#8C857A] hover:text-[#1B1917]'
+                          }`}
+                          aria-label={`Favourite ${brush.name}`}
+                        >
+                          <Star className="w-4 h-4" fill={isFav ? 'currentColor' : 'none'} />
+                        </button>
+                      </div>
+                      <BrushPreviewCanvas
+                        brush={brush}
+                        settings={brushSettingsMap[brush.id] ?? brush.defaultSettings}
+                        color={doc.foregroundColor}
+                        paperColor={doc.paper.transparent ? '#F7F3EB' : doc.paper.color}
+                        paperSurface={doc.paper.surface}
+                        width={250}
+                        height={38}
+                        className="w-full"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-3 border-t border-[#E5E0D6]">
+              <div className="text-xs font-semibold text-[#5F5A52]">Erasers</div>
+              <div className="space-y-2">
+                {eraserBrushes.map((brush) => {
+                  const selected = tool === 'eraser' && activeEraserId === brush.id;
+                  return (
+                    <div
+                      key={brush.id}
+                      onClick={() => {
+                        setActiveEraserId(brush.id);
+                        setTool('eraser');
+                      }}
+                      className={`card-shine-sm rounded-xl border p-3 space-y-2 cursor-pointer ${
+                        selected
+                          ? 'border-[#8C6F4D] bg-[#EFE9DD]'
+                          : 'border-[#E0DAD0] bg-[#FFFFFF] hover:border-[#BDB19E]'
+                      }`}
+                    >
+                      <div className="text-sm font-medium text-[#1B1917]">{brush.name}</div>
+                      <BrushPreviewCanvas
+                        brush={brush}
+                        settings={brushSettingsMap[brush.id] ?? brush.defaultSettings}
+                        width={250}
+                        height={32}
+                        className="w-full"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        );
+
+      case 'brush-settings':
+        return (
+          <div className="p-3.5 space-y-4 text-xs">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-semibold text-[#1B1917] truncate">{activeBrush.name}</span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBrushSettingsMap((prev) => ({
+                        ...prev,
+                        [activeBrush.id]: { ...activeBrush.defaultSettings },
+                      }))
+                    }
+                    className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[#5F5A52] hover:text-[#1B1917] hover:bg-[#ECE7DD] cursor-pointer"
+                    title="Reset brush to default"
+                    aria-label="Reset brush"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowSaveBrushRow((v) => !v)}
+                    className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[#8C6F4D] hover:bg-[#ECE7DD] cursor-pointer"
+                    title="Save custom brush preset"
+                    aria-label="Save custom preset"
+                  >
+                    <Copy className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+              <p className="text-xs text-[#6B655C] leading-snug">{activeBrush.description}</p>
+            </div>
+
+            {showSaveBrushRow && (
+              <form
+                className="flex gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleSaveBrushAsCustom();
+                }}
+              >
+                <input
+                  type="text"
+                  value={customBrushName}
+                  onChange={(e) => setCustomBrushName(e.target.value)}
+                  placeholder="Preset name"
+                  className="flex-1 min-w-0 min-h-[40px] rounded-lg border border-[#D4CCC0] bg-[#FFFFFF] px-3 py-1.5 text-xs text-[#1B1917]"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 min-h-[40px] rounded-lg bg-[#2B2825] text-[#FAF8F4] text-xs font-semibold cursor-pointer"
+                >
+                  Save
+                </button>
+              </form>
+            )}
+
+            <BrushTestPad
+              brush={activeBrush}
+              settings={activeSettings}
+              color={doc.foregroundColor}
+              paper={doc.paper}
+              height={96}
+            />
+
+            <div className="space-y-2.5">
+              <div>
+                <div className="flex items-center justify-between text-xs mb-1.5">
+                  <span className="text-[#5F5A52]">Size</span>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={1}
+                      max={1000}
+                      value={Math.round(activeSettings.size)}
+                      onChange={(e) => {
+                        const n = Number(e.target.value);
+                        if (!Number.isNaN(n)) updateActiveBrushSetting('size', Math.max(1, Math.min(1000, Math.round(n))));
+                      }}
+                      className="w-16 rounded-md border border-[#D4CCC0] bg-[#FFFFFF] px-1.5 py-0.5 text-right font-mono-num text-[#1B1917] font-medium focus:border-[#8C6F4D] focus:outline-none"
+                      aria-label="Brush size pixels"
+                    />
+                    <span className="text-[#6B655C] font-mono-num">px</span>
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1000}
+                  step={1}
+                  value={Math.round(Math.sqrt(Math.max(0, activeSettings.size - 1) / 999) * 1000)}
+                  onChange={(e) => {
+                    const t = Number(e.target.value) / 1000;
+                    updateActiveBrushSetting('size', Math.max(1, Math.min(1000, Math.round(1 + t * t * 999))));
+                  }}
+                  className="studio-slider"
+                  aria-label="Brush size slider"
+                />
+              </div>
+              <BrushSlider label="Opacity" value={activeSettings.opacity} min={0.05} max={1} step={0.01} display={`${Math.round(activeSettings.opacity * 100)}%`} onChange={(v) => updateActiveBrushSetting('opacity', v)} />
+              <BrushSlider label="Flow" value={activeSettings.flow} min={0.05} max={1} step={0.01} display={`${Math.round(activeSettings.flow * 100)}%`} onChange={(v) => updateActiveBrushSetting('flow', v)} />
+              <BrushSlider label="Paint Density" value={activeSettings.paintDensity} min={0.05} max={1} step={0.02} display={`${Math.round(activeSettings.paintDensity * 100)}%`} onChange={(v) => updateActiveBrushSetting('paintDensity', v)} />
+              <BrushSlider label="Wetness" value={activeSettings.wetness} min={0} max={1} step={0.02} display={`${Math.round(activeSettings.wetness * 100)}%`} onChange={(v) => updateActiveBrushSetting('wetness', v)} />
+              <BrushSlider label="Color Mixing" value={activeSettings.colorMixing} min={0} max={1} step={0.02} display={`${Math.round(activeSettings.colorMixing * 100)}%`} onChange={(v) => updateActiveBrushSetting('colorMixing', v)} />
+              <BrushSlider label="Nib / Bristle Angle" value={activeSettings.rotation} min={-180} max={180} step={1} display={`${Math.round(activeSettings.rotation)}°`} onChange={(v) => updateActiveBrushSetting('rotation', v)} />
+              <BrushSlider label="Pressure Sensitivity" value={activeSettings.pressureSensitivity} min={0} max={1} step={0.02} display={`${Math.round(activeSettings.pressureSensitivity * 100)}%`} onChange={(v) => updateActiveBrushSetting('pressureSensitivity', v)} />
+              <BrushSlider label="Tilt Shading" value={activeSettings.tiltSensitivity} min={0} max={1} step={0.02} display={`${Math.round(activeSettings.tiltSensitivity * 100)}%`} onChange={(v) => updateActiveBrushSetting('tiltSensitivity', v)} />
+              <BrushSlider label="Paper Grain Bite" value={activeSettings.grain} min={0} max={1} step={0.02} display={`${Math.round(activeSettings.grain * 100)}%`} onChange={(v) => updateActiveBrushSetting('grain', v)} />
+              <BrushSlider label="Stabilization" value={activeSettings.stabilization} min={0} max={0.9} step={0.02} display={`${Math.round(activeSettings.stabilization * 100)}%`} onChange={(v) => updateActiveBrushSetting('stabilization', v)} />
+              <BrushSlider label="Spacing" value={activeSettings.spacing} min={0.03} max={0.6} step={0.01} display={`${Math.round(activeSettings.spacing * 100)}%`} onChange={(v) => updateActiveBrushSetting('spacing', v)} />
+              <BrushSlider label="Scatter" value={activeSettings.scatter} min={0} max={1} step={0.02} display={`${Math.round(activeSettings.scatter * 100)}%`} onChange={(v) => updateActiveBrushSetting('scatter', v)} />
+              <BrushSlider label="Jitter" value={activeSettings.jitter} min={0} max={1} step={0.02} display={`${Math.round(activeSettings.jitter * 100)}%`} onChange={(v) => updateActiveBrushSetting('jitter', v)} />
+            </div>
+
+            <BrushDynamicsPanel
+              dynamics={brushDynamics}
+              activeBrush={activeBrush}
+              allCustomBrushes={allBrushes.filter((b) => b.isCustom)}
+              onChangeDynamics={(patch) => setBrushDynamics((prev) => ({ ...prev, ...patch }))}
+              onImportBrushes={(imported) => {
+                imported.forEach((b) => onSaveCustomBrush(b));
+                setStatusNote(`Imported ${imported.length} custom brush(es)`);
+              }}
+            />
+          </div>
+        );
+
+      case 'color':
+        return (
+          <div className="p-3.5">
+            <ColorStudioPanel
+              foregroundColor={doc.foregroundColor}
+              backgroundColor={doc.backgroundColor}
+              recentColors={recentColors}
+              palettes={palettes}
+              onSelectForeground={(hex) => {
+                setDoc((prev) => ({ ...prev, foregroundColor: hex }));
+                markDirty();
+              }}
+              onSwapColors={() => {
+                setDoc((prev) => ({
+                  ...prev,
+                  foregroundColor: prev.backgroundColor,
+                  backgroundColor: prev.foregroundColor,
+                }));
+              }}
+              onActivateEyedropper={() => setTool('eyedropper')}
+              onAddPaletteColor={(palId, hex) => {
+                const next = palettes.map((p) =>
+                  p.id === palId && !p.colors.includes(hex)
+                    ? { ...p, colors: [...p.colors, hex] }
+                    : p
+                );
+                onUpdatePalettes(next);
+              }}
+              onCreatePalette={(name) => {
+                const next: ColorPalette[] = [
+                  ...palettes,
+                  {
+                    id: `pal_${Date.now()}`,
+                    name,
+                    colors: [doc.foregroundColor],
+                  },
+                ];
+                onUpdatePalettes(next);
+              }}
+              onDeletePalette={(palId) => {
+                onUpdatePalettes(palettes.filter((p) => p.id !== palId));
+              }}
+            />
+          </div>
+        );
+
+      case 'layers':
+        return (
+          <div className="p-3.5">
+            <LayersPanel
+              layers={doc.layers}
+              activeLayerId={doc.activeLayerId}
+              layerThumbnails={layerThumbs}
+              onSelectLayer={(id) => setDoc((prev) => ({ ...prev, activeLayerId: id }))}
+              onAddLayer={addLayer}
+              onAddGroup={addGroup}
+              onDuplicateLayer={duplicateLayer}
+              onDeleteLayer={deleteLayer}
+              onClearLayer={clearLayer}
+              onMergeDown={mergeDown}
+              onToggleVisibility={(id) => {
+                setDoc((prev) => ({
+                  ...prev,
+                  layers: prev.layers.map((l) => (l.id === id ? { ...l, visible: !l.visible } : l)),
+                }));
+                markDirty();
+              }}
+              onToggleAlphaLock={(id) => {
+                setDoc((prev) => ({
+                  ...prev,
+                  layers: prev.layers.map((l) => (l.id === id ? { ...l, alphaLock: !l.alphaLock } : l)),
+                }));
+                markDirty();
+              }}
+              onToggleClippingMask={(id) => {
+                setDoc((prev) => ({
+                  ...prev,
+                  layers: prev.layers.map((l) => (l.id === id ? { ...l, clippingMask: !l.clippingMask } : l)),
+                }));
+                markDirty();
+              }}
+              onToggleGroupExpanded={(id) => {
+                setDoc((prev) => ({
+                  ...prev,
+                  layers: prev.layers.map((l) =>
+                    l.id === id ? { ...l, isExpanded: l.isExpanded === false ? true : false } : l
+                  ),
+                }));
+              }}
+              onAssignParent={(id, parentId) => {
+                setDoc((prev) => ({
+                  ...prev,
+                  layers: prev.layers.map((l) => (l.id === id ? { ...l, parentId } : l)),
+                }));
+                markDirty();
+              }}
+              onToggleLayerMask={toggleLayerMask}
+              onToggleMaskEnabled={(id) => {
+                setDoc((prev) => ({
+                  ...prev,
+                  layers: prev.layers.map((l) =>
+                    l.id === id ? { ...l, maskEnabled: l.maskEnabled === false ? true : false } : l
+                  ),
+                }));
+                markDirty();
+              }}
+              onSelectEditingMask={(id, editingMask) => {
+                setDoc((prev) => ({
+                  ...prev,
+                  layers: prev.layers.map((l) => (l.id === id ? { ...l, editingMask } : l)),
+                }));
+              }}
+              onChangeOpacity={(id, opacity) => {
+                setDoc((prev) => ({
+                  ...prev,
+                  layers: prev.layers.map((l) => (l.id === id ? { ...l, opacity } : l)),
+                }));
+                markDirty();
+              }}
+              onChangeBlendMode={(id, blendMode) => {
+                setDoc((prev) => ({
+                  ...prev,
+                  layers: prev.layers.map((l) => (l.id === id ? { ...l, blendMode } : l)),
+                }));
+                markDirty();
+              }}
+              onRenameLayer={(id, name) => {
+                setDoc((prev) => ({
+                  ...prev,
+                  layers: prev.layers.map((l) => (l.id === id ? { ...l, name } : l)),
+                }));
+                markDirty();
+              }}
+              onMoveLayer={moveLayerOrder}
+            />
+          </div>
+        );
+
+      case 'media-library':
+        return (
+          <div className="p-3.5">
+            <MediaLibraryPanel
+              allBrushes={allBrushes}
+              activeCategory={brushCategoryFilter}
+              onSelectCategory={(cat) => {
+                setBrushCategoryFilter(cat);
+                focusPanel('brushes');
+              }}
+            />
+          </div>
+        );
+
+      case 'brush-presets':
+        return (
+          <div className="p-3.5">
+            <BrushPresetsPanel
+              allBrushes={allBrushes}
+              favouriteBrushIds={favouriteBrushIds}
+              activeBrushId={activeBrush.id}
+              activeBrushName={activeBrush.name}
+              foregroundColor={doc.foregroundColor}
+              paper={doc.paper}
+              brushSettingsMap={brushSettingsMap}
+              onSelectBrush={(brush) => {
+                if (brush.engine === 'eraser') {
+                  setActiveEraserId(brush.id);
+                  setTool('eraser');
+                } else if (brush.engine === 'blending') {
+                  setActiveBlenderId(brush.id);
+                  setTool('smudge');
+                } else {
+                  setActiveBrushId(brush.id);
+                  setTool('brush');
+                }
+              }}
+              onToggleFavourite={onToggleFavouriteBrush}
+              onSaveCustomPreset={handleSaveNamedBrushPreset}
+            />
+          </div>
+        );
+
+      case 'symmetry':
+        return (
+          <div className="p-3.5">
+            <SymmetryPanel
+              symmetry={symmetry}
+              onChangeSymmetry={setSymmetry}
+              perspective={perspective}
+              onChangePerspective={(mode) => setPerspective((prev) => ({ ...prev, mode }))}
+              ruler={ruler}
+              onToggleRuler={() => setRuler((r) => ({ ...r, enabled: !r.enabled }))}
+              onResetRulerAngle={() => setRuler((r) => ({ ...r, angle: 0 }))}
+            />
+          </div>
+        );
+
+      case 'navigator':
+        return (
+          <NavigatorPanel
+            thumbnailUrl={navThumbUrl}
+            canvasWidth={doc.width}
+            canvasHeight={doc.height}
+            paperColor={doc.paper.color}
+            paperTransparent={doc.paper.transparent}
+            zoom={viewRef.current.zoom}
+            rotationDeg={rotationDeg}
+            flippedX={viewFlipH}
+            onChangeZoom={handleSetZoom}
+            onFitView={fitCanvasToView}
+            onResetRotation={() => {
+              viewRef.current.rotation = 0;
+              setRotationDeg(0);
+              scheduleRender();
+            }}
+            onToggleFlipX={() => {
+              setViewFlipH((v) => !v);
+              setStatusNote(!viewFlipH ? 'View flipped horizontally' : 'View restored');
+            }}
+          />
+        );
+
+      case 'history':
+        return (
+          <HistoryPanel
+            items={historyLog}
+            undoCount={undoCount}
+            redoCount={redoCount}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+          />
+        );
+
+      case 'paper-texture':
+        return (
+          <PaperTexturePanel
+            paper={doc.paper}
+            onChangePaper={(next) => {
+              setDoc((prev) => ({ ...prev, paper: next }));
+              markDirty();
+              scheduleRender();
+            }}
+          />
+        );
+
+      case 'reference-images':
+        return (
+          <ReferenceImagesPanel
+            images={referenceImages}
+            onAddImage={(item) => setReferenceImages((prev) => [item, ...prev])}
+            onUpdateOpacity={(id, opacity) =>
+              setReferenceImages((prev) => prev.map((img) => (img.id === id ? { ...img, opacity } : img)))
+            }
+            onRemoveImage={(id) =>
+              setReferenceImages((prev) => prev.filter((img) => img.id !== id))
+            }
+          />
+        );
+
+      case 'tool-options':
+        return (
+          <ToolOptionsPanel
+            activeTool={tool}
+            activeBrushName={activeBrush.name}
+            brushSettings={activeSettings}
+            stylusOnlyMode={appSettings.stylusOnlyMode}
+            rulerEnabled={ruler.enabled}
+            symmetryMode={symmetry}
+            perspectiveMode={perspective.mode}
+            onUpdateBrush={(patch) => {
+              setBrushSettingsMap((prev) => ({
+                ...prev,
+                [activeBrush.id]: {
+                  ...(prev[activeBrush.id] ?? activeBrush.defaultSettings),
+                  ...patch,
+                },
+              }));
+            }}
+            onToggleStylusOnly={() =>
+              onUpdateAppSettings({ ...appSettings, stylusOnlyMode: !appSettings.stylusOnlyMode })
+            }
+            onToggleRuler={() => setRuler((r) => ({ ...r, enabled: !r.enabled }))}
+            onCycleSymmetry={cycleSymmetry}
+            onCyclePerspective={cyclePerspective}
+          />
+        );
+
+      case 'drawing-guides':
+        return (
+          <DrawingGuidePanel
+            guide={guideConfig}
+            onChange={(patch) => {
+              setGuideConfig((prev) => {
+                const next = { ...prev, ...patch };
+                if (patch.symmetry) {
+                  setSymmetry(patch.symmetry === 'radial' ? 'off' : patch.symmetry);
+                }
+                return next;
+              });
+              scheduleRender();
+            }}
+            onResetVanishingPoints={() => {
+              setGuideConfig((prev) => ({
+                ...prev,
+                horizonY: doc.height * 0.45,
+                vp1X: doc.width * 0.25,
+                vp2X: doc.width * 0.75,
+                vp3X: doc.width * 0.5,
+                vp3Y: doc.height * 0.9,
+              }));
+              scheduleRender();
+            }}
+          />
+        );
+
+      case 'page-assist':
+        return (
+          <PageAssistPanel
+            pages={pages}
+            activePageId={activePageId}
+            onSelectPage={(targetId) => {
+              if (targetId === activePageId) return;
+              // Save current active page layers into state before switching
+              const savedLayers: Record<string, string> = {};
+              const savedMasks: Record<string, string> = {};
+              for (const l of docRef.current.layers) {
+                const lc = layerCanvasesRef.current.get(l.id);
+                if (lc) savedLayers[l.id] = lc.toDataURL('image/png');
+                const lm = layerMasksRef.current.get(l.id);
+                if (lm) savedMasks[l.id] = lm.toDataURL('image/png');
+              }
+              const curThumb = renderComposite({ width: 160, height: Math.max(80, Math.round(160 * (doc.height / doc.width))), includePaper: !doc.paper.transparent }).toDataURL('image/png');
+              const updatedPages = pages.map((p) =>
+                p.id === activePageId
+                  ? {
+                      ...p,
+                      layers: docRef.current.layers.map((l) => ({ ...l })),
+                      activeLayerId: docRef.current.activeLayerId,
+                      paper: { ...docRef.current.paper },
+                      layerDataUrls: savedLayers,
+                      maskDataUrls: savedMasks,
+                      thumbnailDataUrl: curThumb,
+                    }
+                  : p
+              );
+              const nextPage = updatedPages.find((p) => p.id === targetId);
+              if (!nextPage) return;
+              setPages(updatedPages);
+              setActivePageId(targetId);
+
+              // Load target page layers cleanly
+              const nextMap = new Map<string, HTMLCanvasElement>();
+              const nextMasks = new Map<string, HTMLCanvasElement>();
+              for (const l of nextPage.layers) {
+                const c = makeBlankCanvas(doc.width, doc.height);
+                nextMap.set(l.id, c);
+                const dUrl = nextPage.layerDataUrls[l.id];
+                if (dUrl) {
+                  const img = new Image();
+                  img.onload = () => {
+                    c.getContext('2d')?.drawImage(img, 0, 0, doc.width, doc.height);
+                    refreshLayerThumbnail(l.id);
+                    scheduleRender();
+                  };
+                  img.src = dUrl;
+                }
+                if (l.hasMask) {
+                  const mc = makeBlankCanvas(doc.width, doc.height);
+                  nextMasks.set(l.id, mc);
+                  const mUrl = nextPage.maskDataUrls[l.id];
+                  if (mUrl) {
+                    const img = new Image();
+                    img.onload = () => {
+                      mc.getContext('2d')?.drawImage(img, 0, 0, doc.width, doc.height);
+                      scheduleRender();
+                    };
+                    img.src = mUrl;
+                  }
+                }
+              }
+              layerCanvasesRef.current = nextMap;
+              layerMasksRef.current = nextMasks;
+              setDoc((prev) => ({
+                ...prev,
+                layers: nextPage.layers.map((l) => ({ ...l })),
+                activeLayerId: nextPage.activeLayerId,
+                paper: { ...nextPage.paper },
+              }));
+              markDirty();
+              scheduleRender();
+            }}
+            onAddPage={() => {
+              const newLayerId = `layer_${Date.now()}`;
+              const newPage: SketchbookPage = {
+                id: `page_${Date.now()}`,
+                name: `Page ${pages.length + 1}`,
+                layers: [
+                  {
+                    id: newLayerId,
+                    name: 'Layer 1',
+                    visible: true,
+                    opacity: 1,
+                    blendMode: 'normal',
+                    alphaLock: false,
+                    locked: false,
+                  },
+                ],
+                activeLayerId: newLayerId,
+                paper: { ...doc.paper },
+                layerDataUrls: {},
+                maskDataUrls: {},
+              };
+              setPages((prev) => [...prev, newPage]);
+              setStatusNote(`Added ${newPage.name}`);
+            }}
+            onDuplicatePage={(id) => {
+              const src = pages.find((p) => p.id === id);
+              if (!src) return;
+              const copy: SketchbookPage = {
+                ...src,
+                id: `page_${Date.now()}`,
+                name: `${src.name} Copy`,
+                layers: src.layers.map((l) => ({ ...l })),
+                paper: { ...src.paper },
+                layerDataUrls: { ...src.layerDataUrls },
+                maskDataUrls: { ...src.maskDataUrls },
+              };
+              setPages((prev) => [...prev, copy]);
+            }}
+            onDeletePage={(id) => {
+              if (pages.length <= 1) return;
+              setPages((prev) => prev.filter((p) => p.id !== id));
+              if (activePageId === id) {
+                const fallback = pages.find((p) => p.id !== id);
+                if (fallback) setActivePageId(fallback.id);
+              }
+            }}
+            onReorderPage={(from, to) => {
+              setPages((prev) => {
+                const next = [...prev];
+                const [item] = next.splice(from, 1);
+                if (!item) return prev;
+                next.splice(to, 0, item);
+                return next;
+              });
+            }}
+            onExportPdfPrint={() => {
+              const curThumb = renderComposite({ width: doc.width, height: doc.height, includePaper: !doc.paper.transparent }).toDataURL('image/png');
+              const win = window.open('', '_blank');
+              if (!win) {
+                setStatusNote('Allow pop-ups to export PDF print sheet');
+                return;
+              }
+              const imgsHtml = pages
+                .map((p, idx) => {
+                  const src = p.id === activePageId ? curThumb : p.thumbnailDataUrl || curThumb;
+                  return `<div style="page-break-after:always;display:flex;align-items:center;justify-content:center;height:100vh;background:#fff;"><img src="${src}" alt="Page ${idx + 1}" style="max-width:100%;max-height:100%;object-fit:contain;" /></div>`;
+                })
+                .join('');
+              win.document.write(`<html><head><title>${doc.name} — Sketchbook PDF</title></head><body style="margin:0;">${imgsHtml}<script>window.onload=()=>window.print();<\/script></body></html>`);
+              win.document.close();
+            }}
+          />
+        );
+    }
+  };
+
+  const floatingPanels = Object.values(wsLayout.panels)
+    .filter((p) => p.visible && p.zone === 'floating')
+    .sort((a, b) => a.zIndex - b.zIndex);
 
   return (
     <div className="h-screen w-screen overflow-hidden bg-[#EAE5DC] text-[#23211E] flex flex-col select-none">
@@ -1553,6 +3337,30 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
 
             <button
               type="button"
+              onClick={() => setQuickMenuOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#93C5FD] bg-[#EFF6FF] text-xs font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] cursor-pointer min-h-[44px]"
+              title="Open QuickMenu (Q)"
+            >
+              <Grid2x2 className="w-4 h-4 text-[#2563EB]" />
+              <span className="hidden lg:inline">QuickMenu</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowRefCompanion((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer min-h-[44px] ${
+                showRefCompanion
+                  ? 'bg-[#2563EB] border-[#2563EB] text-white'
+                  : 'border-[#93C5FD] bg-[#EFF6FF] text-[#1D4ED8] hover:bg-[#DBEAFE]'
+              }`}
+              title="Toggle Floating Reference Companion"
+            >
+              <ImagePlus className="w-4 h-4" />
+              <span className="hidden xl:inline">Ref</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => void handleSave()}
               className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-[#D6CFC3] bg-[#FFFFFF] text-sm font-medium text-[#23211E] hover:bg-[#EFECE5] cursor-pointer min-h-[44px]"
               title="Save project locally (Ctrl+S)"
@@ -1583,19 +3391,58 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
         </header>
       )}
 
+      {/* CUSTOMIZABLE STUDIO SUBHEADER */}
+      {!fullscreen && (
+        <WorkspaceSubheader
+          layout={wsLayout}
+          activePresetName={activePresetName}
+          onTogglePanel={togglePanelFromSubheader}
+          onReorderSubheader={handleReorderSubheader}
+          onRemoveFromSubheader={(id) =>
+            setWsLayout((prev) => ({
+              ...prev,
+              subheaderItems: prev.subheaderItems.filter((item) => item !== id),
+            }))
+          }
+          onOpenCustomize={() => setShowCustomizeWorkspace(true)}
+          onToggleLeftDock={() =>
+            setWsLayout((prev) => ({ ...prev, leftDockCollapsed: !prev.leftDockCollapsed }))
+          }
+          onToggleRightDock={() =>
+            setWsLayout((prev) => ({ ...prev, rightDockCollapsed: !prev.rightDockCollapsed }))
+          }
+          onResetWorkspace={handleResetWorkspace}
+        />
+      )}
+
       {/* MAIN BODY */}
       <div className="flex-1 min-h-0 flex relative overflow-hidden">
         {/* LEFT TOOLBAR */}
         {!fullscreen && leftOpen && (
           <aside className="w-16 shrink-0 border-r border-[#DCD6CA] bg-[#FAF8F4] flex flex-col items-center py-2.5 gap-1.5 overflow-y-auto z-10">
-            <ToolBtn active={tool === 'brush'} onClick={() => setTool('brush')} label="Graphite Pencil (B)">
+            <ToolBtn active={tool === 'brush'} onClick={() => setTool('brush')} label="Brush / Pencil (B)">
               <Pencil className="w-5 h-5" />
             </ToolBtn>
             <ToolBtn active={tool === 'eraser'} onClick={() => setTool('eraser')} label="Eraser (E)">
               <Eraser className="w-5 h-5" />
             </ToolBtn>
+            <ToolBtn active={tool === 'smudge'} onClick={() => setTool('smudge')} label="Smudge / Blend">
+              <Droplet className="w-5 h-5" />
+            </ToolBtn>
             <ToolBtn active={tool === 'eyedropper'} onClick={() => setTool('eyedropper')} label="Color Picker (I)">
               <Pipette className="w-5 h-5" />
+            </ToolBtn>
+
+            <div className="w-8 h-px bg-[#DFD9CE] my-1" />
+
+            <ToolBtn active={tool === 'select-rect'} onClick={() => setTool('select-rect')} label="Rectangle Selection">
+              <BoxSelect className="w-5 h-5" />
+            </ToolBtn>
+            <ToolBtn active={tool === 'select-lasso'} onClick={() => setTool('select-lasso')} label="Lasso Selection">
+              <Lasso className="w-5 h-5" />
+            </ToolBtn>
+            <ToolBtn active={tool === 'transform'} onClick={startTransform} label="Transform / Scale / Rotate">
+              <Maximize2 className="w-4 h-4" />
             </ToolBtn>
             <ToolBtn active={tool === 'move'} onClick={() => setTool('move')} label="Move Layer">
               <Move className="w-5 h-5" />
@@ -1626,11 +3473,61 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
               <Ruler className="w-5 h-5" />
             </ToolBtn>
             <ToolBtn
-              active={symmetry !== 'off'}
+              active={perspective.mode !== 'off'}
+              onClick={cyclePerspective}
+              label={`Perspective Guide: ${perspective.mode}`}
+            >
+              <Compass className="w-5 h-5" />
+            </ToolBtn>
+            <ToolBtn
+              active={symmetry !== 'off' || guideConfig.symmetry !== 'off'}
               onClick={cycleSymmetry}
               label={`Symmetry: ${symmetry}`}
             >
               <FlipHorizontal2 className="w-5 h-5" />
+            </ToolBtn>
+
+            <div className="w-8 h-px bg-[#BFDBFE] my-1" />
+
+            <ToolBtn
+              active={colorDropActive}
+              onClick={() => setColorDropActive((v) => !v)}
+              label="ColorDrop Fill"
+              variant="blue"
+            >
+              <PaintBucket className="w-5 h-5" />
+            </ToolBtn>
+            <ToolBtn
+              active={quickShapeEnabled}
+              onClick={() => setQuickShapeEnabled((v) => !v)}
+              label={quickShapeEnabled ? 'QuickShape Hold: On' : 'QuickShape Hold: Off'}
+              variant="blue"
+            >
+              <Shapes className="w-5 h-5" />
+            </ToolBtn>
+            <ToolBtn
+              active={showLiquifyModal}
+              onClick={() => setShowLiquifyModal(true)}
+              label="Liquify & Warp Studio"
+              variant="blue"
+            >
+              <Waves className="w-5 h-5" />
+            </ToolBtn>
+            <ToolBtn
+              active={showEffectsModal}
+              onClick={() => setShowEffectsModal(true)}
+              label="Effects Studio"
+              variant="blue"
+            >
+              <Sparkles className="w-5 h-5" />
+            </ToolBtn>
+            <ToolBtn
+              active={showTimelapseModal}
+              onClick={() => setShowTimelapseModal(true)}
+              label="Time-lapse Studio"
+              variant="blue"
+            >
+              <Video className="w-5 h-5" />
             </ToolBtn>
 
             <div className="mt-auto pt-2 flex flex-col gap-1.5">
@@ -1642,6 +3539,59 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
               </ToolBtn>
             </div>
           </aside>
+        )}
+
+        {/* LEFT DOCKABLE PANEL COLUMN */}
+        {!fullscreen && (
+          <DockColumn
+            side="left"
+            layout={wsLayout}
+            renderPanelContent={renderPanelContent}
+            onSelectTab={(groupId, panelId) =>
+              setWsLayout((prev) => ({
+                ...prev,
+                activeTabByGroup: { ...prev.activeTabByGroup, [groupId]: panelId },
+              }))
+            }
+            onMovePanelZone={(id, zone) => movePanelToZone(id, zone)}
+            onTogglePanelCollapse={(id) =>
+              setWsLayout((prev) => ({
+                ...prev,
+                panels: {
+                  ...prev.panels,
+                  [id]: { ...prev.panels[id], collapsed: !prev.panels[id].collapsed },
+                },
+              }))
+            }
+            onClosePanel={(id) =>
+              setWsLayout((prev) => ({
+                ...prev,
+                panels: { ...prev.panels, [id]: { ...prev.panels[id], visible: false } },
+              }))
+            }
+            onResizeDock={(side, width) =>
+              setWsLayout((prev) =>
+                side === 'left' ? { ...prev, leftDockWidth: width } : { ...prev, rightDockWidth: width }
+              )
+            }
+            onSplitGroup={(id) =>
+              setWsLayout((prev) => ({
+                ...prev,
+                panels: {
+                  ...prev.panels,
+                  [id]: { ...prev.panels[id], groupId: `split_${id}_${Date.now()}` },
+                },
+              }))
+            }
+            onMergeIntoGroup={(id, targetGroupId) =>
+              setWsLayout((prev) => ({
+                ...prev,
+                activeTabByGroup: { ...prev.activeTabByGroup, [targetGroupId]: id },
+                panels: { ...prev.panels, [id]: { ...prev.panels[id], groupId: targetGroupId } },
+              }))
+            }
+            onStartPanelDrag={startPanelDrag}
+          />
         )}
 
         {/* CENTER INTERACTIVE CANVAS */}
@@ -1690,326 +3640,271 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
               <PanelLeftOpen className="w-5 h-5" />
             </button>
           )}
-          {!fullscreen && !rightOpen && (
-            <button
-              type="button"
-              onClick={() => setRightOpen(true)}
-              className="absolute top-3 right-3 z-20 min-w-[46px] min-h-[46px] flex items-center justify-center rounded-xl border border-[#D4CCC0] bg-[#FAF8F4]/95 text-[#23211E] hover:bg-[#EFECE5] cursor-pointer shadow-md"
-              aria-label="Open right panel"
-            >
-              <PanelRightOpen className="w-5 h-5" />
-            </button>
-          )}
-        </div>
-
-        {/* RIGHT PANEL */}
-        {!fullscreen && rightOpen && (
-          <aside className="w-80 xl:w-[340px] shrink-0 border-l border-[#DCD6CA] bg-[#FAF8F4] flex flex-col z-10 absolute md:relative right-0 top-0 bottom-0 shadow-2xl md:shadow-none">
-            {/* Panel Tabs */}
-            <div className="flex items-center border-b border-[#E0DAD0] px-2 pt-2 gap-1">
-              {([
-                ['brushes', 'Brushes'],
-                ['settings', 'Studio'],
-                ['color', 'Color'],
-                ['layers', 'Layers'],
-              ] as Array<[RightTab, string]>).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setRightTab(id)}
-                  className={`flex-1 py-2.5 min-h-[42px] text-xs font-semibold rounded-t-lg border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
-                    rightTab === id
-                      ? 'border-[#2B2825] text-[#1B1917]'
-                      : 'border-transparent text-[#6B655C] hover:text-[#1B1917]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+          {/* Floating Action Bar for Active Selection */}
+          {selection && !transformActive && (
+            <div className="card-shine-sm absolute bottom-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-3 py-2 rounded-2xl border border-[#D4CCC0] bg-[#FAF8F4]/95 backdrop-blur-sm">
               <button
                 type="button"
-                onClick={() => setRightOpen(false)}
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center mb-1 rounded-lg text-[#5F5A52] hover:text-[#1B1917] hover:bg-[#ECE7DD] cursor-pointer"
-                title="Collapse right panel"
-                aria-label="Collapse right panel"
+                onClick={startTransform}
+                className="px-3.5 py-2 min-h-[40px] rounded-xl bg-[#2B2825] text-[#FAF8F4] text-xs font-semibold hover:bg-[#1B1917] cursor-pointer"
               >
-                <PanelRightClose className="w-5 h-5" />
+                Transform
+              </button>
+              <button
+                type="button"
+                onClick={deleteSelectionPixels}
+                className="inline-flex items-center gap-1 px-3 py-2 min-h-[40px] rounded-xl border border-[#D4CCC0] bg-[#FFFFFF] text-xs font-medium text-[#23211E] hover:bg-red-50 hover:text-red-600 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Clear</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelection(null)}
+                className="px-3 py-2 min-h-[40px] rounded-xl text-xs font-medium text-[#5F5A52] hover:bg-[#ECE7DD] cursor-pointer"
+              >
+                Deselect
               </button>
             </div>
+          )}
 
-            {/* Panel Body */}
-            <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
-              {/* TAB: BRUSHES */}
-              {rightTab === 'brushes' && (
-                <div className="space-y-4">
-                  <div className="space-y-2">
-                    <div className="text-xs font-semibold text-[#5F5A52]">Graphite Pencils</div>
-                    <div className="space-y-2">
-                      {graphiteBrushes.map((brush) => {
-                        const selected = tool !== 'eraser' && activeBrushId === brush.id;
-                        const isFav = favouriteBrushIds.includes(brush.id);
-                        return (
-                          <div
-                            key={brush.id}
-                            onClick={() => {
-                              setActiveBrushId(brush.id);
-                              if (tool === 'eraser' || tool === 'hand' || tool === 'eyedropper' || tool === 'move') {
-                                setTool('brush');
-                              }
-                            }}
-                            className={`card-shine-sm rounded-xl border p-3 space-y-2 cursor-pointer ${
-                              selected
-                                ? 'border-[#8C6F4D] bg-[#EFE9DD]'
-                                : 'border-[#E0DAD0] bg-[#FFFFFF] hover:border-[#BDB19E]'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-sm font-medium text-[#1B1917] truncate">
-                                {brush.name}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onToggleFavouriteBrush(brush.id);
-                                }}
-                                className={`min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg hover:bg-[#E7E2D8] cursor-pointer ${
-                                  isFav ? 'text-[#8C6F4D]' : 'text-[#8C857A] hover:text-[#1B1917]'
-                                }`}
-                                aria-label={`Favourite ${brush.name}`}
-                              >
-                                <Star className="w-4 h-4" fill={isFav ? 'currentColor' : 'none'} />
-                              </button>
-                            </div>
-                            <BrushPreviewCanvas
-                              brush={brush}
-                              settings={brushSettingsMap[brush.id] ?? brush.defaultSettings}
-                              color={doc.foregroundColor}
-                              paperColor={doc.paper.transparent ? '#F7F3EB' : doc.paper.color}
-                              paperSurface={doc.paper.surface}
-                              width={250}
-                              height={38}
-                              className="w-full"
-                            />
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="space-y-2 pt-3 border-t border-[#E5E0D6]">
-                    <div className="text-xs font-semibold text-[#5F5A52]">Erasers</div>
-                    <div className="space-y-2">
-                      {eraserBrushes.map((brush) => {
-                        const selected = tool === 'eraser' && activeEraserId === brush.id;
-                        return (
-                          <div
-                            key={brush.id}
-                            onClick={() => {
-                              setActiveEraserId(brush.id);
-                              setTool('eraser');
-                            }}
-                            className={`card-shine-sm rounded-xl border p-3 space-y-2 cursor-pointer ${
-                              selected
-                                ? 'border-[#8C6F4D] bg-[#EFE9DD]'
-                                : 'border-[#E0DAD0] bg-[#FFFFFF] hover:border-[#BDB19E]'
-                            }`}
-                          >
-                            <div className="text-sm font-medium text-[#1B1917]">{brush.name}</div>
-                            <BrushPreviewCanvas
-                              brush={brush}
-                              settings={brushSettingsMap[brush.id] ?? brush.defaultSettings}
-                              width={250}
-                              height={32}
-                              className="w-full"
-                            />
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* TAB: BRUSH STUDIO SETTINGS */}
-              {rightTab === 'settings' && (
-                <div className="space-y-4 text-xs">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-[#1B1917] truncate">{activeBrush.name}</span>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setBrushSettingsMap((prev) => ({
-                              ...prev,
-                              [activeBrush.id]: { ...activeBrush.defaultSettings },
-                            }))
-                          }
-                          className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[#5F5A52] hover:text-[#1B1917] hover:bg-[#ECE7DD] cursor-pointer"
-                          title="Reset brush to default"
-                          aria-label="Reset brush"
-                        >
-                          <RotateCcw className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setShowSaveBrushRow((v) => !v)}
-                          className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[#8C6F4D] hover:bg-[#ECE7DD] cursor-pointer"
-                          title="Save custom brush preset"
-                          aria-label="Save custom preset"
-                        >
-                          <Copy className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-                    <p className="text-xs text-[#6B655C] leading-snug">{activeBrush.description}</p>
-                  </div>
-
-                  {showSaveBrushRow && (
-                    <form
-                      className="flex gap-2"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        handleSaveBrushAsCustom();
-                      }}
-                    >
-                      <input
-                        type="text"
-                        value={customBrushName}
-                        onChange={(e) => setCustomBrushName(e.target.value)}
-                        placeholder="Preset name"
-                        className="flex-1 min-w-0 min-h-[40px] rounded-lg border border-[#D4CCC0] bg-[#FFFFFF] px-3 py-1.5 text-xs text-[#1B1917]"
-                      />
-                      <button
-                        type="submit"
-                        className="px-4 py-1.5 min-h-[40px] rounded-lg bg-[#2B2825] text-[#FAF8F4] text-xs font-semibold cursor-pointer"
-                      >
-                        Save
-                      </button>
-                    </form>
-                  )}
-
-                  <BrushTestPad
-                    brush={activeBrush}
-                    settings={activeSettings}
-                    color={doc.foregroundColor}
-                    paper={doc.paper}
-                    height={96}
-                  />
-
-                  <div className="space-y-2.5">
-                    <BrushSlider label="Size" value={activeSettings.size} min={1} max={160} step={1} display={`${Math.round(activeSettings.size)} px`} onChange={(v) => updateActiveBrushSetting('size', v)} />
-                    <BrushSlider label="Opacity" value={activeSettings.opacity} min={0.05} max={1} step={0.01} display={`${Math.round(activeSettings.opacity * 100)}%`} onChange={(v) => updateActiveBrushSetting('opacity', v)} />
-                    <BrushSlider label="Flow" value={activeSettings.flow} min={0.05} max={1} step={0.01} display={`${Math.round(activeSettings.flow * 100)}%`} onChange={(v) => updateActiveBrushSetting('flow', v)} />
-                    <BrushSlider label="Pressure Sensitivity" value={activeSettings.pressureSensitivity} min={0} max={1} step={0.02} display={`${Math.round(activeSettings.pressureSensitivity * 100)}%`} onChange={(v) => updateActiveBrushSetting('pressureSensitivity', v)} />
-                    <BrushSlider label="Tilt Shading" value={activeSettings.tiltSensitivity} min={0} max={1} step={0.02} display={`${Math.round(activeSettings.tiltSensitivity * 100)}%`} onChange={(v) => updateActiveBrushSetting('tiltSensitivity', v)} />
-                    <BrushSlider label="Paper Grain Bite" value={activeSettings.grain} min={0} max={1} step={0.02} display={`${Math.round(activeSettings.grain * 100)}%`} onChange={(v) => updateActiveBrushSetting('grain', v)} />
-                    <BrushSlider label="Stabilization" value={activeSettings.stabilization} min={0} max={0.9} step={0.02} display={`${Math.round(activeSettings.stabilization * 100)}%`} onChange={(v) => updateActiveBrushSetting('stabilization', v)} />
-                    <BrushSlider label="Spacing" value={activeSettings.spacing} min={0.03} max={0.6} step={0.01} display={`${Math.round(activeSettings.spacing * 100)}%`} onChange={(v) => updateActiveBrushSetting('spacing', v)} />
-                    <BrushSlider label="Scatter" value={activeSettings.scatter} min={0} max={1} step={0.02} display={`${Math.round(activeSettings.scatter * 100)}%`} onChange={(v) => updateActiveBrushSetting('scatter', v)} />
-                    <BrushSlider label="Jitter" value={activeSettings.jitter} min={0} max={1} step={0.02} display={`${Math.round(activeSettings.jitter * 100)}%`} onChange={(v) => updateActiveBrushSetting('jitter', v)} />
-                  </div>
-                </div>
-              )}
-
-              {/* TAB: COLOR STUDIO */}
-              {rightTab === 'color' && (
-                <ColorStudioPanel
-                  foregroundColor={doc.foregroundColor}
-                  backgroundColor={doc.backgroundColor}
-                  recentColors={recentColors}
-                  palettes={palettes}
-                  onSelectForeground={(hex) => {
-                    setDoc((prev) => ({ ...prev, foregroundColor: hex }));
-                    markDirty();
+          {/* Floating Action Bar for Recognized QuickShape */}
+          {pendingQuickShape && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="card-shine-sm absolute top-4 left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center gap-2 px-3 py-2 rounded-2xl border border-[#2563EB] bg-[#EFF6FF]/95 backdrop-blur-sm text-xs shadow-lg"
+            >
+              <span className="font-bold text-[#1E3A8A] px-1">{pendingQuickShape.label}</span>
+              <label className="flex items-center gap-1 text-[11px] text-[#1E40AF]">
+                <span>Rot</span>
+                <input
+                  type="range"
+                  min={-180}
+                  max={180}
+                  value={Math.round((pendingQuickShape.rotation * 180) / Math.PI)}
+                  onChange={(e) => {
+                    const rad = (Number(e.target.value) * Math.PI) / 180;
+                    setPendingQuickShape((prev) => (prev ? { ...prev, rotation: rad } : null));
+                    scheduleRender();
                   }}
-                  onSwapColors={() => {
-                    setDoc((prev) => ({
-                      ...prev,
-                      foregroundColor: prev.backgroundColor,
-                      backgroundColor: prev.foregroundColor,
-                    }));
+                  className="w-16 accent-[#2563EB]"
+                />
+              </label>
+              <label className="flex items-center gap-1 text-[11px] text-[#1E40AF]">
+                <span>Scale</span>
+                <input
+                  type="range"
+                  min={40}
+                  max={220}
+                  value={Math.round(pendingQuickShape.scale * 100)}
+                  onChange={(e) => {
+                    const s = Number(e.target.value) / 100;
+                    setPendingQuickShape((prev) => (prev ? { ...prev, scale: s } : null));
+                    scheduleRender();
                   }}
-                  onActivateEyedropper={() => setTool('eyedropper')}
-                  onAddPaletteColor={(palId, hex) => {
-                    const next = palettes.map((p) =>
-                      p.id === palId && !p.colors.includes(hex)
-                        ? { ...p, colors: [...p.colors, hex] }
-                        : p
+                  className="w-16 accent-[#2563EB]"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  const activeLayer = docRef.current.layers.find((l) => l.id === docRef.current.activeLayerId);
+                  const target = activeLayer ? layerCanvasesRef.current.get(activeLayer.id) : null;
+                  const ctx = target?.getContext('2d');
+                  if (activeLayer && target && ctx && pendingQuickShape) {
+                    pushUndoSnapshot(activeLayer.id);
+                    const pts = quickShapeToStrokePoints(pendingQuickShape, 0.72, Math.max(2, activeSettings.size * 0.14));
+                    const session = createBrushSession(
+                      activeBrush,
+                      activeSettings,
+                      docRef.current.foregroundColor,
+                      docRef.current.paper,
+                      symmetry,
+                      docRef.current.width,
+                      docRef.current.height,
+                      Date.now()
                     );
-                    onUpdatePalettes(next);
-                  }}
-                  onCreatePalette={(name) => {
-                    const next: ColorPalette[] = [
-                      ...palettes,
-                      {
-                        id: `pal_${Date.now()}`,
-                        name,
-                        colors: [doc.foregroundColor],
-                      },
-                    ];
-                    onUpdatePalettes(next);
-                  }}
-                  onDeletePalette={(palId) => {
-                    onUpdatePalettes(palettes.filter((p) => p.id !== palId));
-                  }}
-                />
-              )}
-
-              {/* TAB: LAYERS */}
-              {rightTab === 'layers' && (
-                <LayersPanel
-                  layers={doc.layers}
-                  activeLayerId={doc.activeLayerId}
-                  layerThumbnails={layerThumbs}
-                  onSelectLayer={(id) => setDoc((prev) => ({ ...prev, activeLayerId: id }))}
-                  onAddLayer={addLayer}
-                  onDuplicateLayer={duplicateLayer}
-                  onDeleteLayer={deleteLayer}
-                  onClearLayer={clearLayer}
-                  onMergeDown={mergeDown}
-                  onToggleVisibility={(id) => {
-                    setDoc((prev) => ({
-                      ...prev,
-                      layers: prev.layers.map((l) => (l.id === id ? { ...l, visible: !l.visible } : l)),
-                    }));
+                    beginBrushStroke(ctx, session, pts[0]);
+                    for (let i = 1; i < pts.length; i++) continueBrushStroke(ctx, session, pts[i]);
+                    endBrushStroke(ctx, session);
+                    refreshLayerThumbnail(activeLayer.id);
                     markDirty();
-                  }}
-                  onToggleAlphaLock={(id) => {
-                    setDoc((prev) => ({
-                      ...prev,
-                      layers: prev.layers.map((l) => (l.id === id ? { ...l, alphaLock: !l.alphaLock } : l)),
-                    }));
-                    markDirty();
-                  }}
-                  onChangeOpacity={(id, opacity) => {
-                    setDoc((prev) => ({
-                      ...prev,
-                      layers: prev.layers.map((l) => (l.id === id ? { ...l, opacity } : l)),
-                    }));
-                    markDirty();
-                  }}
-                  onChangeBlendMode={(id, blendMode) => {
-                    setDoc((prev) => ({
-                      ...prev,
-                      layers: prev.layers.map((l) => (l.id === id ? { ...l, blendMode } : l)),
-                    }));
-                    markDirty();
-                  }}
-                  onRenameLayer={(id, name) => {
-                    setDoc((prev) => ({
-                      ...prev,
-                      layers: prev.layers.map((l) => (l.id === id ? { ...l, name } : l)),
-                    }));
-                    markDirty();
-                  }}
-                  onMoveLayer={moveLayerOrder}
-                />
-              )}
+                    setStatusNote(`Committed ${pendingQuickShape.label}`);
+                  }
+                  setPendingQuickShape(null);
+                  scheduleRender();
+                }}
+                className="min-h-[34px] px-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold cursor-pointer flex items-center gap-1"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>Commit</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingQuickShape(null);
+                  scheduleRender();
+                }}
+                className="min-h-[34px] px-2.5 rounded-xl bg-[#DBEAFE] hover:bg-[#BFDBFE] text-[#1E40AF] font-semibold cursor-pointer"
+              >
+                Discard
+              </button>
             </div>
-          </aside>
+          )}
+
+          {/* Floating Action Bar for Active Transform */}
+          {transformActive && (
+            <div className="card-shine-sm absolute bottom-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-3 py-2 rounded-2xl border border-[#D4CCC0] bg-[#FAF8F4]/95 backdrop-blur-sm">
+              <button
+                type="button"
+                onClick={() => {
+                  const tf = transformRef.current;
+                  if (!tf) return;
+                  tf.flipX = !tf.flipX;
+                  redrawTransformPreview(tf, docRef.current.activeLayerId);
+                }}
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl border border-[#D4CCC0] bg-[#FFFFFF] text-[#23211E] hover:bg-[#EFECE5] cursor-pointer"
+                title="Flip Horizontal"
+              >
+                <FlipHorizontal className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const tf = transformRef.current;
+                  if (!tf) return;
+                  tf.flipY = !tf.flipY;
+                  redrawTransformPreview(tf, docRef.current.activeLayerId);
+                }}
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl border border-[#D4CCC0] bg-[#FFFFFF] text-[#23211E] hover:bg-[#EFECE5] cursor-pointer"
+                title="Flip Vertical"
+              >
+                <FlipVertical className="w-4 h-4" />
+              </button>
+              <span className="h-5 w-px bg-[#DCD6CA] mx-0.5" />
+              <button
+                type="button"
+                onClick={cancelTransform}
+                className="inline-flex items-center gap-1 px-3 py-2 min-h-[40px] rounded-xl text-xs font-medium text-[#5F5A52] hover:bg-[#ECE7DD] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+                <span>Cancel</span>
+              </button>
+              <button
+                type="button"
+                onClick={applyTransform}
+                className="inline-flex items-center gap-1 px-4 py-2 min-h-[40px] rounded-xl bg-[#2B2825] text-[#FAF8F4] text-xs font-semibold hover:bg-[#1B1917] cursor-pointer"
+              >
+                <Check className="w-4 h-4" />
+                <span>Apply</span>
+              </button>
+            </div>
+          )}
+
+        </div>
+
+        {/* RIGHT DOCKABLE PANEL COLUMN */}
+        {!fullscreen && (
+          <DockColumn
+            side="right"
+            layout={wsLayout}
+            renderPanelContent={renderPanelContent}
+            onSelectTab={(groupId, panelId) =>
+              setWsLayout((prev) => ({
+                ...prev,
+                activeTabByGroup: { ...prev.activeTabByGroup, [groupId]: panelId },
+              }))
+            }
+            onMovePanelZone={(id, zone) => movePanelToZone(id, zone)}
+            onTogglePanelCollapse={(id) =>
+              setWsLayout((prev) => ({
+                ...prev,
+                panels: {
+                  ...prev.panels,
+                  [id]: { ...prev.panels[id], collapsed: !prev.panels[id].collapsed },
+                },
+              }))
+            }
+            onClosePanel={(id) =>
+              setWsLayout((prev) => ({
+                ...prev,
+                panels: { ...prev.panels, [id]: { ...prev.panels[id], visible: false } },
+              }))
+            }
+            onResizeDock={(side, width) =>
+              setWsLayout((prev) =>
+                side === 'left' ? { ...prev, leftDockWidth: width } : { ...prev, rightDockWidth: width }
+              )
+            }
+            onSplitGroup={(id) =>
+              setWsLayout((prev) => ({
+                ...prev,
+                panels: {
+                  ...prev.panels,
+                  [id]: { ...prev.panels[id], groupId: `split_${id}_${Date.now()}` },
+                },
+              }))
+            }
+            onMergeIntoGroup={(id, targetGroupId) =>
+              setWsLayout((prev) => ({
+                ...prev,
+                activeTabByGroup: { ...prev.activeTabByGroup, [targetGroupId]: id },
+                panels: { ...prev.panels, [id]: { ...prev.panels[id], groupId: targetGroupId } },
+              }))
+            }
+            onStartPanelDrag={startPanelDrag}
+          />
         )}
+
+        {/* FLOATING DETACHED PANEL WINDOWS */}
+        {!fullscreen &&
+          floatingPanels.map((placement) => (
+            <FloatingPanelWindow
+              key={placement.id}
+              placement={placement}
+              content={renderPanelContent(placement.id)}
+              onBringToFront={(id) =>
+                setWsLayout((prev) => ({
+                  ...prev,
+                  panels: {
+                    ...prev.panels,
+                    [id]: { ...prev.panels[id], zIndex: ++nextZIndexRef.current },
+                  },
+                }))
+              }
+              onMove={(id, x, y) =>
+                setWsLayout((prev) => ({
+                  ...prev,
+                  panels: { ...prev.panels, [id]: { ...prev.panels[id], x, y } },
+                }))
+              }
+              onResize={(id, width, height) =>
+                setWsLayout((prev) => ({
+                  ...prev,
+                  panels: { ...prev.panels, [id]: { ...prev.panels[id], width, height } },
+                }))
+              }
+              onDock={(id, zone) => movePanelToZone(id, zone)}
+              onToggleCollapse={(id) =>
+                setWsLayout((prev) => ({
+                  ...prev,
+                  panels: {
+                    ...prev.panels,
+                    [id]: { ...prev.panels[id], collapsed: !prev.panels[id].collapsed },
+                  },
+                }))
+              }
+              onClose={(id) =>
+                setWsLayout((prev) => ({
+                  ...prev,
+                  panels: { ...prev.panels, [id]: { ...prev.panels[id], visible: false } },
+                }))
+              }
+            />
+          ))}
+
+        {/* DROP ZONE OVERLAY WHILE DRAGGING A PANEL */}
+        <DockDropOverlay drag={activePanelDrag} />
       </div>
 
       {/* BOTTOM QUICK BAR */}
@@ -2019,10 +3914,7 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
             {/* Quick color swatch */}
             <button
               type="button"
-              onClick={() => {
-                setRightTab('color');
-                setRightOpen(true);
-              }}
+              onClick={() => focusPanel('color')}
               className="flex items-center gap-2.5 px-2.5 py-1.5 min-h-[40px] rounded-xl hover:bg-[#ECE7DD] cursor-pointer"
               title="Open Color Studio"
             >
@@ -2035,19 +3927,23 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
               </span>
             </button>
 
-            {/* Quick size */}
+            {/* Quick size (curved 1–1000px for fine low-end precision) */}
             <div className="flex items-center gap-2.5">
               <span className="text-[#5F5A52] whitespace-nowrap font-medium">Size</span>
               <input
                 type="range"
-                min={1}
-                max={120}
-                value={activeSettings.size}
-                onChange={(e) => updateActiveBrushSetting('size', Number(e.target.value))}
-                className="studio-slider w-24 sm:w-32"
+                min={0}
+                max={1000}
+                step={1}
+                value={Math.round(Math.sqrt(Math.max(0, activeSettings.size - 1) / 999) * 1000)}
+                onChange={(e) => {
+                  const t = Number(e.target.value) / 1000;
+                  updateActiveBrushSetting('size', Math.max(1, Math.min(1000, Math.round(1 + t * t * 999))));
+                }}
+                className="studio-slider w-28 sm:w-40"
                 aria-label="Brush size"
               />
-              <span className="font-mono-num text-[#1B1917] font-medium w-10 text-right">
+              <span className="font-mono-num text-[#1B1917] font-medium w-14 text-right">
                 {Math.round(activeSettings.size)}px
               </span>
             </div>
@@ -2148,6 +4044,208 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
         onRenderComposite={renderComposite}
         onExportPetalsFile={() => exportPetalsFile(buildSerializedDocument())}
       />
+
+      <WorkspaceCustomizeModal
+        open={showCustomizeWorkspace}
+        layout={wsLayout}
+        presets={allWorkspacePresets}
+        activePresetId={activePresetId}
+        onClose={() => setShowCustomizeWorkspace(false)}
+        onApplyPreset={handleApplyWorkspacePreset}
+        onSavePreset={handleSaveWorkspacePreset}
+        onDeletePreset={handleDeleteWorkspacePreset}
+        onResetWorkspace={handleResetWorkspace}
+        onToggleSubheaderLabels={() =>
+          setWsLayout((prev) => ({ ...prev, showSubheaderLabels: !prev.showSubheaderLabels }))
+        }
+        onAddSubheaderItem={(id) =>
+          setWsLayout((prev) => ({
+            ...prev,
+            subheaderItems: prev.subheaderItems.includes(id)
+              ? prev.subheaderItems
+              : [...prev.subheaderItems, id],
+          }))
+        }
+        onRemoveSubheaderItem={(id) =>
+          setWsLayout((prev) => ({
+            ...prev,
+            subheaderItems: prev.subheaderItems.filter((item) => item !== id),
+          }))
+        }
+        onReorderSubheader={handleReorderSubheader}
+        onSetPanelVisibility={(id, visible) =>
+          setWsLayout((prev) => ({
+            ...prev,
+            leftDockCollapsed: visible && prev.panels[id].zone === 'left' ? false : prev.leftDockCollapsed,
+            rightDockCollapsed: visible && prev.panels[id].zone === 'right' ? false : prev.rightDockCollapsed,
+            panels: { ...prev.panels, [id]: { ...prev.panels[id], visible } },
+          }))
+        }
+        onMovePanelZone={(id, zone) => movePanelToZone(id, zone)}
+      />
+
+      {/* MODULE 3: QuickMenu Radial Shortcut Wheel */}
+      <QuickMenuModal
+        open={quickMenuOpen}
+        slots={quickMenuSlots}
+        onClose={() => setQuickMenuOpen(false)}
+        onUpdateSlot={(slotIdx, action) => {
+          setQuickMenuSlots((prev) => {
+            const next = [...prev];
+            next[slotIdx] = action;
+            try {
+              localStorage.setItem('petals_quickmenu_slots_v1', JSON.stringify(next));
+            } catch {
+              // ignore
+            }
+            return next;
+          });
+        }}
+        onExecuteAction={(action) => {
+          switch (action) {
+            case 'undo':
+              handleUndo();
+              break;
+            case 'redo':
+              handleRedo();
+              break;
+            case 'brush':
+              setColorDropActive(false);
+              setTool('brush');
+              break;
+            case 'eraser':
+              setColorDropActive(false);
+              setTool('eraser');
+              break;
+            case 'eyedropper':
+              setColorDropActive(false);
+              setTool('eyedropper');
+              break;
+            case 'selection':
+              setTool('select-rect');
+              break;
+            case 'transform':
+              startTransform();
+              break;
+            case 'quickshape-toggle':
+              setQuickShapeEnabled((v) => !v);
+              break;
+            case 'symmetry-cycle':
+              cycleSymmetry();
+              break;
+            case 'guides-toggle':
+              focusPanel('drawing-guides');
+              break;
+            case 'colordrop-toggle':
+              setColorDropActive((v) => !v);
+              break;
+            case 'reference-companion':
+              setShowRefCompanion((v) => !v);
+              break;
+            case 'canvas-flip':
+              setViewFlipH((v) => !v);
+              break;
+            case 'liquify':
+              setShowLiquifyModal(true);
+              break;
+            case 'effects':
+              setShowEffectsModal(true);
+              break;
+            case 'timelapse':
+              setShowTimelapseModal(true);
+              break;
+            case 'page-assist':
+              focusPanel('page-assist');
+              break;
+            case 'clear-layer':
+              clearLayer(doc.activeLayerId);
+              break;
+          }
+        }}
+      />
+
+      {/* MODULE 4: Floating Reference Companion */}
+      <ReferenceCompanion
+        open={showRefCompanion}
+        images={referenceImages}
+        liveCanvasUrl={navThumbUrl}
+        onClose={() => setShowRefCompanion(false)}
+        onAddImage={(item) => setReferenceImages((prev) => [item, ...prev])}
+        onRemoveImage={(id) => setReferenceImages((prev) => prev.filter((img) => img.id !== id))}
+        onPickColor={(hex) => {
+          setDoc((prev) => ({ ...prev, foregroundColor: hex }));
+          setStatusNote(`Sampled ${hex} from reference`);
+        }}
+      />
+
+      {/* MODULE 5: Time-lapse Studio */}
+      <TimelapseStudioModal
+        open={showTimelapseModal}
+        ops={timelapseOpsRef.current}
+        settings={timelapseSettings}
+        docWidth={doc.width}
+        docHeight={doc.height}
+        paperColor={doc.paper.transparent ? '#FAF8F4' : doc.paper.color}
+        onClose={() => setShowTimelapseModal(false)}
+        onUpdateSettings={(patch) => setTimelapseSettings((prev) => ({ ...prev, ...patch }))}
+        onClearRecording={() => {
+          timelapseOpsRef.current = [];
+          setTimelapseCount(0);
+        }}
+      />
+
+      {/* MODULE 6: ColorDrop Bar */}
+      <ColorDropBar
+        active={colorDropActive}
+        color={doc.foregroundColor}
+        settings={colorDropSettings}
+        onChange={(patch) => setColorDropSettings((prev) => ({ ...prev, ...patch }))}
+        onClose={() => setColorDropActive(false)}
+      />
+
+      {/* MODULE 7: Liquify & Warp Studio */}
+      <LiquifyStudioModal
+        open={showLiquifyModal}
+        sourceLayerCanvas={layerCanvasesRef.current.get(doc.activeLayerId) ?? null}
+        paperColor={doc.paper.transparent ? '#FFFFFF' : doc.paper.color}
+        onCancel={() => setShowLiquifyModal(false)}
+        onApply={(resultCanvas) => {
+          const target = layerCanvasesRef.current.get(doc.activeLayerId);
+          const ctx = target?.getContext('2d');
+          if (target && ctx) {
+            pushUndoSnapshot(doc.activeLayerId);
+            ctx.clearRect(0, 0, target.width, target.height);
+            ctx.drawImage(resultCanvas, 0, 0);
+            refreshLayerThumbnail(doc.activeLayerId);
+            markDirty();
+            scheduleRender();
+            setStatusNote('Liquify applied');
+          }
+          setShowLiquifyModal(false);
+        }}
+      />
+
+      {/* MODULE 8: Effects Studio */}
+      <EffectsStudioModal
+        open={showEffectsModal}
+        sourceLayerCanvas={layerCanvasesRef.current.get(doc.activeLayerId) ?? null}
+        paperColor={doc.paper.transparent ? '#FFFFFF' : doc.paper.color}
+        onCancel={() => setShowEffectsModal(false)}
+        onApply={(resultCanvas, label) => {
+          const target = layerCanvasesRef.current.get(doc.activeLayerId);
+          const ctx = target?.getContext('2d');
+          if (target && ctx) {
+            pushUndoSnapshot(doc.activeLayerId);
+            ctx.clearRect(0, 0, target.width, target.height);
+            ctx.drawImage(resultCanvas, 0, 0);
+            refreshLayerThumbnail(doc.activeLayerId);
+            markDirty();
+            scheduleRender();
+            setStatusNote(`Applied ${label}`);
+          }
+          setShowEffectsModal(false);
+        }}
+      />
     </div>
   );
 };
@@ -2156,8 +4254,9 @@ const ToolBtn: React.FC<{
   active: boolean;
   onClick: () => void;
   label: string;
+  variant?: 'default' | 'blue';
   children: React.ReactNode;
-}> = ({ active, onClick, label, children }) => (
+}> = ({ active, onClick, label, variant = 'default', children }) => (
   <button
     type="button"
     onClick={onClick}
@@ -2165,7 +4264,11 @@ const ToolBtn: React.FC<{
     aria-label={label}
     aria-pressed={active}
     className={`w-12 h-12 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
-      active
+      variant === 'blue'
+        ? active
+          ? 'bg-[#2563EB] text-white shadow-sm'
+          : 'bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE] hover:bg-[#DBEAFE]'
+        : active
         ? 'bg-[#2B2825] text-[#FAF8F4] shadow-xs'
         : 'text-[#4F4A43] hover:text-[#1B1917] hover:bg-[#ECE7DD]'
     }`}
