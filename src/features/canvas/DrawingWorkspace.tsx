@@ -1757,7 +1757,7 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
                                 setTool('brush');
                               }
                             }}
-                            className={`rounded-xl border p-3 space-y-2 cursor-pointer transition-colors ${
+                            className={`card-shine-sm rounded-xl border p-3 space-y-2 cursor-pointer ${
                               selected
                                 ? 'border-[#8C6F4D] bg-[#EFE9DD]'
                                 : 'border-[#E0DAD0] bg-[#FFFFFF] hover:border-[#BDB19E]'
@@ -1809,7 +1809,7 @@ export const DrawingWorkspace: React.FC<DrawingWorkspaceProps> = ({
                               setActiveEraserId(brush.id);
                               setTool('eraser');
                             }}
-                            className={`rounded-xl border p-3 space-y-2 cursor-pointer transition-colors ${
+                            className={`card-shine-sm rounded-xl border p-3 space-y-2 cursor-pointer ${
                               selected
                                 ? 'border-[#8C6F4D] bg-[#EFE9DD]'
                                 : 'border-[#E0DAD0] bg-[#FFFFFF] hover:border-[#BDB19E]'

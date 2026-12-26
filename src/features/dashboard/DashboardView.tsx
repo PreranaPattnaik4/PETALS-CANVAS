@@ -307,7 +307,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     return (
                       <article
                         key={proj.id}
-                        className="group rounded-2xl border border-[#DDD6C9] bg-[#FAF8F4] overflow-hidden hover:border-[#B5A38A] hover:shadow-md transition-all flex flex-col"
+                        className="group card-shine rounded-2xl border border-[#DDD6C9] bg-[#FAF8F4] overflow-hidden hover:border-[#B5A38A] hover:-translate-y-0.5 flex flex-col"
                       >
                         <button
                           type="button"
@@ -448,7 +448,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           {section === 'brushes' && (
             <div className="space-y-10 max-w-6xl">
               {/* Interactive Studio Preview */}
-              <section className="rounded-2xl border border-[#DDD6C9] bg-[#FAF8F4] p-6 space-y-4">
+              <section className="card-shine rounded-2xl border border-[#DDD6C9] bg-[#FAF8F4] p-6 space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div>
                     <h2 className="font-display text-3xl font-semibold text-[#1B1917]">
@@ -496,7 +496,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     return (
                       <div
                         key={brush.id}
-                        className={`rounded-2xl border p-5 space-y-3 transition-colors cursor-pointer ${
+                        className={`card-shine rounded-2xl border p-5 space-y-3 cursor-pointer hover:-translate-y-0.5 ${
                           selected
                             ? 'border-[#8C6F4D] bg-[#F2EDE3]'
                             : 'border-[#DDD6C9] bg-[#FAF8F4] hover:border-[#BDB19E]'
@@ -573,7 +573,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   {BRUSH_CATEGORY_ROADMAP.filter((c) => c.phase !== 'Phase 1 · Active').map((cat) => (
                     <div
                       key={cat.id}
-                      className="rounded-xl border border-[#E2DDD2] bg-[#FAF8F4] p-4 space-y-1.5"
+                      className="card-shine-sm rounded-xl border border-[#E2DDD2] bg-[#FAF8F4] p-4 space-y-1.5"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-sm font-medium text-[#23211E]">{cat.name}</span>
@@ -613,7 +613,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   {customBrushes.map((brush) => (
                     <div
                       key={brush.id}
-                      className="rounded-2xl border border-[#DDD6C9] bg-[#FAF8F4] p-5 space-y-3"
+                      className="card-shine rounded-2xl border border-[#DDD6C9] bg-[#FAF8F4] p-5 space-y-3 hover:-translate-y-0.5"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
@@ -655,7 +655,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           {/* TUTORIALS & HELP */}
           {section === 'tutorials' && (
             <div className="max-w-4xl grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="rounded-2xl border border-[#DDD6C9] bg-[#FAF8F4] p-6 space-y-3">
+              <div className="card-shine rounded-2xl border border-[#DDD6C9] bg-[#FAF8F4] p-6 space-y-3">
                 <h2 className="font-display text-2xl font-semibold text-[#1B1917]">
                   Graphite Pencils &amp; Pressure
                 </h2>
@@ -667,7 +667,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </ul>
               </div>
 
-              <div className="rounded-2xl border border-[#DDD6C9] bg-[#FAF8F4] p-6 space-y-3">
+              <div className="card-shine rounded-2xl border border-[#DDD6C9] bg-[#FAF8F4] p-6 space-y-3">
                 <h2 className="font-display text-2xl font-semibold text-[#1B1917]">
                   Tablet &amp; Touch Gestures
                 </h2>
@@ -679,7 +679,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </ul>
               </div>
 
-              <div className="rounded-2xl border border-[#DDD6C9] bg-[#FAF8F4] p-6 space-y-3 md:col-span-2">
+              <div className="card-shine rounded-2xl border border-[#DDD6C9] bg-[#FAF8F4] p-6 space-y-3 md:col-span-2">
                 <h2 className="font-display text-2xl font-semibold text-[#1B1917]">
                   Keyboard Shortcuts
                 </h2>
@@ -708,7 +708,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           {/* SETTINGS */}
           {section === 'settings' && (
             <div className="max-w-2xl space-y-6">
-              <div className="rounded-2xl border border-[#DDD6C9] bg-[#FAF8F4] divide-y divide-[#EAE5DC]">
+              <div className="card-shine rounded-2xl border border-[#DDD6C9] bg-[#FAF8F4] divide-y divide-[#EAE5DC]">
                 <ToggleSetting
                   title="Stylus-Only Drawing (Palm Rejection)"
                   description="When enabled, only active pen input draws on canvas. Touch input pans and zooms safely."
@@ -735,7 +735,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 />
               </div>
 
-              <div className="rounded-2xl border border-[#DDD6C9] bg-[#FAF8F4] p-5 space-y-5">
+              <div className="card-shine rounded-2xl border border-[#DDD6C9] bg-[#FAF8F4] p-5 space-y-5">
                 <div>
                   <label className="block text-sm font-medium text-[#1B1917] mb-2">
                     Default Paper Surface
@@ -776,7 +776,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </div>
               </div>
 
-              <div className="rounded-2xl border border-[#DDD6C9] bg-[#FAF8F4] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="card-shine rounded-2xl border border-[#DDD6C9] bg-[#FAF8F4] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                   <div className="text-sm font-medium text-[#1B1917]">Offline Studio App</div>
                   <div className="text-xs text-[#6B655C] mt-0.5">

@@ -220,7 +220,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                 setEditingId(layer.id);
                 setNameDraft(layer.name);
               }}
-              className={`flex items-center gap-3 p-2.5 rounded-xl border transition-colors cursor-pointer ${
+              className={`card-shine-sm flex items-center gap-3 p-2.5 rounded-xl border cursor-pointer ${
                 isActive
                   ? 'border-[#8C6F4D] bg-[#EFE9DD]'
                   : 'border-[#E0DAD0] bg-[#FFFFFF] hover:bg-[#F5F2EC]'
