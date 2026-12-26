@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#161618"/>
+  <rect x="24" y="24" width="464" height="464" rx="92" stroke="#D4BEA0" stroke-opacity="0.28" stroke-width="4"/>
+  <!-- Elegant minimalist petal + graphite nib emblem -->
+  <g transform="translate(256 256)">
+    <path d="M0 -148 C48 -96 76 -34 62 44 C48 106 18 142 0 156 C-18 142 -48 106 -62 44 C-76 -34 -48 -96 0 -148 Z" fill="#F7F3EB" fill-opacity="0.08" stroke="#D4BEA0" stroke-width="10" stroke-linejoin="round"/>
+    <path d="M0 -148 C28 -78 134 -62 128 18 C122 86 58 118 0 156" stroke="#D4BEA0" stroke-opacity="0.45" stroke-width="7" stroke-linecap="round"/>
+    <path d="M0 -148 C-28 -78 -134 -62 -128 18 C-122 86 -58 118 0 156" stroke="#D4BEA0" stroke-opacity="0.45" stroke-width="7" stroke-linecap="round"/>
+    <line x1="0" y1="-112" x2="0" y2="148" stroke="#E7D8C3" stroke-width="8" stroke-linecap="round"/>
+    <circle cx="0" cy="-16" r="14" fill="#161618" stroke="#E7D8C3" stroke-width="7"/>
+  </g>
+</svg>

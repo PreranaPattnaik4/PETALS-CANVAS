@@ -1,0 +1,6 @@
+{
+  "name": "PETALS CANVAS",
+  "description": "Professional digital drawing and painting studio where traditional art meets digital freedom. Local-first graphite drawing engine, layers, paper textures, and export studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
