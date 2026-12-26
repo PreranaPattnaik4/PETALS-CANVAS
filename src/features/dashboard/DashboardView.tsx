@@ -53,6 +53,7 @@ interface DashboardViewProps {
   onUpdateAppSettings: (next: StudioAppSettings) => void;
   onStartWithBrush: (brushId: string) => void;
   onCreateSampleDoc?: (doc: CanvasDocument) => void;
+  onBackToLanding?: () => void;
 }
 
 const NAV_ITEMS: Array<{ id: DashboardSection; label: string; icon: React.ReactNode }> = [
@@ -97,6 +98,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onDuplicateBrush,
   onUpdateAppSettings,
   onStartWithBrush,
+  onBackToLanding,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -182,6 +184,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <p className="font-display italic text-base text-[#6B655C] leading-snug">
             “One canvas. One pencil. Your imagination.”
           </p>
+          {onBackToLanding && (
+            <button
+              type="button"
+              onClick={onBackToLanding}
+              className="text-xs font-medium text-[#7F684A] hover:text-[#1B1917] transition-colors cursor-pointer"
+            >
+              View Product Overview
+            </button>
+          )}
         </div>
       </aside>
 

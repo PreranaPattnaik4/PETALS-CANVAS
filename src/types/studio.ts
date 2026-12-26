@@ -1,4 +1,4 @@
-export type AppView = 'dashboard' | 'workspace';
+export type AppView = 'landing' | 'dashboard' | 'workspace';
 
 export type DashboardSection =
   | 'recent'

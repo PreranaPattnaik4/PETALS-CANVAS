@@ -33,10 +33,12 @@ import {
 import { DashboardView } from './features/dashboard/DashboardView';
 import { NewCanvasModal } from './features/dashboard/NewCanvasModal';
 import { DrawingWorkspace } from './features/canvas/DrawingWorkspace';
+import { LandingPage } from './features/landing/LandingPage';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import { PAPER_MAP } from './utils/paperTexture';
 
 export default function App() {
-  const [view, setView] = useState<AppView>('dashboard');
+  const [view, setView] = useState<AppView>('landing');
   const [dashboardSection, setDashboardSection] = useState<DashboardSection>('recent');
   const [projects, setProjects] = useState<ProjectMetadata[]>([]);
   const [loadingProjects, setLoadingProjects] = useState(true);
@@ -144,7 +146,65 @@ export default function App() {
 
   const handleStartWithBrush = (brushId: string) => {
     setInitialBrushId(brushId);
-    setShowNewCanvas(true);
+    void handleEnterStudio(brushId);
+  };
+
+  const handleEnterStudio = async (preferredBrushId?: string) => {
+    if (preferredBrushId) setInitialBrushId(preferredBrushId);
+    if (activeDocument) {
+      setView('workspace');
+      return;
+    }
+    if (!preferredBrushId && projects.length > 0) {
+      try {
+        const latest = await loadProject(projects[0].id);
+        if (latest) {
+          setActiveDocument(latest);
+          setView('workspace');
+          return;
+        }
+      } catch {
+        // fall through to fresh canvas creation
+      }
+    }
+
+    const now = Date.now();
+    const layerId = `layer_${now}_1`;
+    const surface = appSettings.defaultPaperSurface;
+    const spec = PAPER_MAP[surface];
+    const freshDoc: CanvasDocument = {
+      id: `proj_${now}_${Math.random().toString(36).slice(2, 8)}`,
+      name: 'Untitled Study',
+      width: 2048,
+      height: 1536,
+      dpi: 300,
+      paper: {
+        surface,
+        color: appSettings.defaultPaperColor,
+        transparent: false,
+        grainIntensity: spec.defaultGrain,
+        roughness: spec.defaultRoughness,
+        scale: 1,
+        visible: true,
+      },
+      layers: [
+        {
+          id: layerId,
+          name: 'Layer 1',
+          visible: true,
+          opacity: 1,
+          blendMode: 'normal',
+          alphaLock: false,
+          locked: false,
+        },
+      ],
+      activeLayerId: layerId,
+      foregroundColor: '#2B2927',
+      backgroundColor: appSettings.defaultPaperColor,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await handleCreateCanvas(freshDoc);
   };
 
   const handleToggleFavouriteBrush = (id: string) => {
@@ -199,7 +259,21 @@ export default function App() {
 
   return (
     <>
-      {view === 'dashboard' ? (
+      {view === 'landing' ? (
+        <LandingPage
+          projectCount={projects.length}
+          onOpenStudio={() => void handleEnterStudio()}
+          onStartWithBrush={handleStartWithBrush}
+          onOpenLibrary={() => {
+            setDashboardSection('recent');
+            setView('dashboard');
+          }}
+          onOpenTutorials={() => {
+            setDashboardSection('tutorials');
+            setView('dashboard');
+          }}
+        />
+      ) : view === 'dashboard' ? (
         <DashboardView
           section={dashboardSection}
           onSelectSection={setDashboardSection}
@@ -221,6 +295,7 @@ export default function App() {
           onDuplicateBrush={handleDuplicateBrush}
           onUpdateAppSettings={handleUpdateAppSettings}
           onStartWithBrush={handleStartWithBrush}
+          onBackToLanding={() => setView('landing')}
         />
       ) : (
         activeDocument && (
